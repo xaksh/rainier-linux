@@ -38,14 +38,15 @@ Verified on a real **BlackBerry Q5 `SQR100-3` (`MSM8960_V3.2.1.1_F_R094_Rev:14`)
 | **RAM-Only Handoff** | ✅ Verified | Boots straight from BB10 into Linux 7.3.8 in ~7 s; rebooting returns cleanly to stock BB10 |
 | **Dual-Core SMP (`CPU0` + `CPU1`)** | ✅ Verified | `nproc = 2` via `qcom,rainier-park-smp` (`rainier_smp.c` + `rainier_headsmp.S`) |
 | **Unlimited Uptime** | ✅ Verified | PM8922 TFT WDT disabled + TrustZone WDT petted every 240 s (`2h 18m+` soak verified) |
-| **720×720 60 Hz Display** | ✅ Verified | `rainier_fb` (MDP4 + DSI1 video mode), auto-start 5 s boot splash + X11 `fbdev` + `i3` + JetBrains Mono + `rofi` |
+| **720×720 60 Hz Display** | ✅ Verified | `rainier_fb` (MDP4 + DSI1 video mode), `quiet` boot → 720×720 Tux `/dev/fb0` splash + X11 `fbdev` + `i3` + JetBrains Mono |
 | **35-Key Physical Keyboard** | ✅ Verified | `pm8921_keypad` + full Q5 X11 keymap (`Esc`, `Tab`, `Ctrl`, all symbols) |
 | **3 Physical Side Buttons** | ✅ Verified | `gpio-keys` on PM8922 GPIOs `16/17/37`: `Vol+`/`Vol-` = Up/Down (`Left aA+Vol` = Page scroll), `Middle` = new/close workspace |
 | **Touchscreen + Gestures** | ✅ Verified | Synaptics `TM2425-002` (`GSBI11 0x67`, built-in `rmi4_i2c`) + `q5-touchd` (swipe L/R = cursor, U/D = scroll, tap = click) |
 | **Battery Fuel Gauge & Thermals** | ✅ Verified | `MAX17047/50` (`GSBI3 0x36`) + MSM8960 `TSENS` (`cpu0`/`cpu1`/battery thermal zones) — live `%`, voltage, current & temp in `i3status` |
 | **LCD & 4-Bank Keyboard Backlight** | ✅ Verified | `LM3585` (`GSBI2 0x31`, brightness-only frame `0x0f`) + PM8922 KPDBL 4-bank (`/sys/class/backlight/rainier-kbd`, master on/off) |
 | **Haptic Vibrator** | ✅ Verified | PM8922 `VIB_DRV` (`pm8xxx_vib_ffmemless` force-feedback input + `/usr/local/bin/q5-vibe`) |
-| **Motion Sensors (`GSBI12`)** | ✅ Verified | ST **`L3GD20`** 3-axis gyroscope (`0x6a`) + Aichi Steel **`AMI306`** 3-axis magnetometer (`0x0e`) live via Linux IIO |
+| **All 4 Sensors (`GSBI12`)** | ✅ Verified | ST **`L3GD20`** gyro (`0x6a`) + **`AMI306`** mag (`0x0e`) via IIO, ST **`LIS3DSH`** accel (`0x1d`) + ALS (`0x38`) via `/usr/local/bin/q5-sensors` |
+| **BCM4334 Bluetooth (`GSBI6`)** | 🟡 Bring-Up | `hci0` probes over 4-wire UART & loads stock `BCM4334B0.hcd` (`build 2517`, 432 cmds / 0 err); tuning `max-speed` (`921600`) for scan/A2DP |
 | **Power Button Sleep / Wake** | ✅ Verified | `q5-pwrkeyd` on `pmic8xxx_pwrkey`: short press = 0 ms pocket sleep/wake (Wi-Fi/SSH stay up); hold 3s = clean reboot to BB10 |
 | **BCM4334 Wi-Fi (`wlan0`)** | ✅ Verified | `SDCC4` 48 MHz 4-bit SD High-Speed (~600 KB/s sustained, zero `MCI DATA ERR`) |
 | **USB NCM Ethernet + SSH** | ✅ Verified | `usb0` (`172.16.42.1/24`), instant host SSH & high-speed tunnel |
@@ -56,10 +57,9 @@ Verified on a real **BlackBerry Q5 `SQR100-3` (`MSM8960_V3.2.1.1_F_R094_Rev:14`)
 
 | Subsystem | Status | Notes |
 | --- | :---: | --- |
-| **Remaining `GSBI12` Sensors** | 🔧 Next (Boot #29) | ST `LIS3DSH` accelerometer (`0x1d`, `WHO_AM_I=0x3f`) + ambient light/proximity sensor (`0x38`) already detected on bus |
-| **Bluetooth & Wireless Audio (A2DP)** | 🔧 Next (Boot #29) | BCM4334 Bluetooth UART on `GSBI6` (`BCM_BCM4334_R092_Rainier.hcd` + `bluez` staged; needs GCC `GSBI6_RESET` release) |
-| **CPU Frequency Scaling (`cpufreq`)** | 📋 Planned | `cpuidle` enabled; Krait `384 MHz` ↔ `1.512 GHz` OPP table + RGB notification LED + USB OTG host mode |
-| **3D GPU & DRM/KMS (`Adreno 225`)** | 🧪 Stretch | Mainline `msm` MDP4 DRM + `freedreno` OpenGL ES acceleration (for Wayland / Phosh) |
+| **Bluetooth Scan & A2DP Audio** | 🔧 Next (Boot #30) | Lower `GSBI6` `max-speed` to `921600` (within `base_baud=1687500`) + auto-load `BCM4334B0.hcd` for live BT pairing & A2DP |
+| **CPU Frequency Scaling (`cpufreq`)** | 📋 Planned | Krait `384 MHz` ↔ `1.512 GHz` OPP table + `qcom-spm` `cpuidle` + RGB notification LED + USB OTG host mode |
+| **3D GPU & DRM/KMS (`Adreno 225`)** | 🧪 Stretch | Mainline `qcom-msm8960.dtsi` lacks `gpu`/`mdp4` nodes; needs `a225` FW, `mmcc-msm8960`, `iommu`, and `drm/msm` + `freedreno` |
 | **Internal Audio (Speaker / Jack / Mic)** | ❌ Not Supported | Qualcomm `WCD9310` over SLIMbus + LPASS/Q6 DSP (use Bluetooth A2DP instead) |
 | **Cellular Modem, Cameras, GPS, NFC** | ❌ Not Supported | Tied to proprietary BB10/Q6/ISP firmware stacks; out of scope |
 

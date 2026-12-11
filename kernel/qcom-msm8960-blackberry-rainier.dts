@@ -45,7 +45,7 @@
 		 *   - root=/dev/mmcblk0p2 rootwait: direct microSD rootfs (no initramfs LABEL dependency)
 		 *   - rainier.tft=pet: pet PM8922 0x2B1 every 20 s for full 8-10 min TZ runway
 		 */
-		bootargs = "rainier_smp=boot clk_ignore_unused pd_ignore_unused root=/dev/mmcblk0p2 rootwait rw rainier.tft=off q20_park=0xbff7b000 q20_fb=video console=tty0 brcmfmac.roamoff=1";
+		bootargs = "rainier_smp=boot clk_ignore_unused pd_ignore_unused root=/dev/mmcblk0p2 rootwait rw rainier.tft=off q20_park=0xbff7b000 q20_fb=video console=tty0 quiet loglevel=3 brcmfmac.roamoff=1";
 	};
 
 	/* Release CPU1 from handoff-loader's park stub (no TZ/SAW/ACC writes) */
@@ -174,7 +174,6 @@
 
 &soc {
 	/* --- Stage 2: BCM4334 Bluetooth 4-wire UART on GSBI6 (0x16540000, SPI 156) --- */
-	/* Temporarily disabled while diagnosing Boot #28 IRQ trap at vector 0x1c */
 	gsbi6: gsbi@16500000 {
 		compatible = "qcom,gsbi-v1.0.0";
 		reg = <0x16500000 0x100>;
@@ -186,7 +185,7 @@
 		#size-cells = <1>;
 		syscon-tcsr = <&tcsr>;
 		qcom,mode = <GSBI_PROT_UART_W_FC>;
-		status = "disabled";
+		status = "okay";
 
 		gsbi6_serial: serial@16540000 {
 			compatible = "qcom,msm-uartdm-v1.3", "qcom,msm-uartdm";
@@ -203,7 +202,7 @@
 				shutdown-gpios = <&tlmm 80 GPIO_ACTIVE_HIGH>;
 				device-wakeup-gpios = <&tlmm 38 GPIO_ACTIVE_HIGH>;
 				host-wakeup-gpios = <&tlmm 15 GPIO_ACTIVE_HIGH>;
-				max-speed = <3000000>;
+				max-speed = <921600>;
 			};
 		};
 	};

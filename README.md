@@ -37,15 +37,19 @@ Verified on a real **BlackBerry Q5 `SQR100-3` (`MSM8960_V3.2.1.1_F_R094_Rev:14`)
 | --- | :---: | --- |
 | **RAM-Only Handoff** | ✅ Verified | Boots straight from BB10 into Linux 7.3.8 in ~7 s; rebooting returns cleanly to stock BB10 |
 | **Dual-Core SMP (`CPU0` + `CPU1`)** | ✅ Verified | `nproc = 2` via `qcom,rainier-park-smp` (`rainier_smp.c` + `rainier_headsmp.S`) |
-| **Unlimited Uptime** | ✅ Verified | PM8922 TFT WDT disabled + TrustZone WDT petted every 240 s (`1h 22m+` soak verified) |
+| **Unlimited Uptime** | ✅ Verified | PM8922 TFT WDT disabled + TrustZone WDT petted every 240 s (`2h 18m+` soak verified) |
 | **720×720 60 Hz Display** | ✅ Verified | `rainier_fb` (MDP4 + DSI1 video mode) running X11 `fbdev` + `i3` + `i3status` + `rofi` |
-| **35-Key Physical Keyboard** | ✅ Verified | `pm8921_keypad` + full Q5 X11 keymap (`Esc`, `Tab`, `Ctrl`, Arrows, `PageUp`/`PageDown`, all symbols) |
+| **35-Key Physical Keyboard** | ✅ Verified | `pm8921_keypad` + full Q5 X11 keymap (`Esc`, `Tab`, `Ctrl`, all symbols) |
+| **3 Physical Side Buttons** | ✅ Verified | `gpio-keys` on PM8922 GPIOs `16/17/37`: `Vol+`/`Vol-` = Up/Down (`Alt+Vol` = Page scroll), `Middle` = new/close workspace |
+| **Touchscreen + Gestures** | ✅ Verified | Synaptics `TM2425-002` (`GSBI11 0x67`, built-in `rmi4_i2c`) + `q5-touchd` (swipe L/R = cursor, U/D = scroll, tap = click) |
+| **Battery Fuel Gauge** | ✅ Verified | `MAX17047/50` (`GSBI3 0x36`, `15.06 MHz` RCG wake) — live `%`, voltage, current & temp in `i3status` |
+| **LCD & Keyboard Backlights** | ✅ Verified | `LM3585` (`GSBI2 0x31`, brightness-only frame `0x0f`) + PM8922 KPDBL (`/sys/class/backlight/rainier-kbd`) |
+| **Power Button Sleep / Wake** | ✅ Verified | `q5-pwrkeyd` on `pmic8xxx_pwrkey`: short press = 0 ms pocket sleep/wake (Wi-Fi/SSH stay up); hold 3s = clean reboot to BB10 |
 | **BCM4334 Wi-Fi (`wlan0`)** | ✅ Verified | `SDCC4` 48 MHz 4-bit SD High-Speed (~600 KB/s sustained, zero `MCI DATA ERR`) |
 | **USB NCM Ethernet + SSH** | ✅ Verified | `usb0` (`172.16.42.1/24`), instant host SSH & high-speed tunnel |
 | **64 GB External microSD** | ✅ Verified | `SDCC3` (`/dev/mmcblk0p2`), full persistent Debian 13 `trixie` (`armhf`) rootfs |
 | **ZeroTier & Sysadmin Stack** | ✅ Verified | `zerotier-one 1.16.2`, `tmux`, `htop`, `nmap`, `mtr`, `iperf3`, `scrot` screenshots (`Alt+p`) |
-| **Battery Fuel Gauge** | 🔧 Next (Boot #27) | `MAX17047/50` on `GSBI3 0x36` wired; RCG clock-wake fix queued in DTS |
-| **3 Side Buttons / Backlights / Touch** | 📋 Planned | Tracked in [`docs/todo.md`](docs/todo.md) |
+| **CPU Power Scaling / BT A2DP** | 📋 Planned | `cpuidle` / Krait `cpufreq` (`384 MHz` idle) & BCM4334 Bluetooth UART — tracked in [`docs/todo.md`](docs/todo.md) |
 
 <p align="center">
   <img src="docs/assets/q5-live-screenshot.png" alt="Live 720x720 fastfetch screenshot captured on BlackBerry Q5" width="460"><br>
@@ -73,8 +77,8 @@ Bringing mainline Linux 7.3.8 up on a locked-bootloader BB10 handset without tou
 4. **Unlimited Uptime Past BB10's Two Watchdogs**
    BB10 arms both a 53 s PM8922 TFT watchdog (`SSBI 0x2B1`) and a 480 s cryptographic TrustZone watchdog (`bide-msm8x60`). [`rainier_tft.c`](kernel/rainier_tft.c) cleanly disables the TFT WDT (`rainier.tft=off`), while [`rainier_tzwdt.c`](kernel/rainier_tzwdt.c) inherits `bide`'s rolling SHA-256 counter block (`Q20Z`) and pets TrustZone on CPU0 every 240 s.
 
-5. **35-Key Physical Keyboard Ergonomics**
-   Mainline `pmic8xxx-keypad` had to preserve BB10's inherited `KEYP_CTRL`/`KEYP_SCAN` registers so keys don't stick, and we fixed a physical `KEY_LEFTSHIFT`/`KEY_RIGHTSHIFT` swap in [`qcom-msm8960-blackberry-rainier.dts`](kernel/qcom-msm8960-blackberry-rainier.dts). Our X11 `/root/.Xmodmap` + `i3` config turns the 35-key board into a real sysadmin terminal (`Right aA` = `Ctrl`, `SYM + Backspace` = `Esc`, `SYM + Space` = `Tab`, `Alt + u/d` = Up/Down, `Alt + t/g` = PageUp/PageDown, `Alt + s` = cheat sheet, `Alt + p` = screenshot).
+5. **35-Key Physical Keyboard, Side Buttons & Touchscreen Ergonomics**
+   Mainline `pmic8xxx-keypad` had to preserve BB10's inherited `KEYP_CTRL`/`KEYP_SCAN` registers so keys don't stick, and we fixed a physical `KEY_LEFTSHIFT`/`KEY_RIGHTSHIFT` swap plus 1-based PM8922 GPIO indexing (`16/17/37` per `PM8XXX_GPIO_PHYSICAL_OFFSET=1`) in [`qcom-msm8960-blackberry-rainier.dts`](kernel/qcom-msm8960-blackberry-rainier.dts). We also discovered from Q5's `bkltHAL-rainier.so` that Q5 places the `LM3585` LCD backlight on **`GSBI2`** (`0x31`) rather than Classic Q20's `GSBI9`. Together with `q5-touchd` (swipe L/R for fast cursor movement, U/D for scroll, tap to click) and `q5-pwrkeyd` (0 ms pocket sleep/wake), the Q5 behaves like a genuine pocket Linux workstation.
 
 ---
 

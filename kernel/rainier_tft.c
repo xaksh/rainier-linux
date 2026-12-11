@@ -45,15 +45,15 @@
 #define RAINIER_PM_REG_L7	0x0BA
 #define RAINIER_PM_REG_TFT	0x2B1
 
-#define RAINIER_WLED_MOD_CTRL	0x25A
-#define RAINIER_WLED_SYNC	0x25E
-#define RAINIER_WLED_BRIGHT0_L	0x25F
-#define RAINIER_WLED_BRIGHT0_H	0x260
-#define RAINIER_WLED_BRIGHT1_L	0x261
-#define RAINIER_WLED_BRIGHT1_H	0x262
-#define RAINIER_WLED_BRIGHT2_L	0x263
-#define RAINIER_WLED_BRIGHT2_H	0x264
-#define RAINIER_WLED_CURR_SINK	0x269
+#define RAINIER_KBL_BYPASS	0x271
+#define RAINIER_KBL_BYPASS_EN	0x40
+#define RAINIER_KBL_PWM		0x273
+#define RAINIER_KBL_CURRENT	0x278
+#define RAINIER_KBL_SELECT	0x27B
+#define RAINIER_KBL_SCAN	0x27C
+#define RAINIER_KBL_MODULE	0x27E
+#define RAINIER_KBL_CFG		0x27F
+#define RAINIER_KBL_BANKS	4
 
 #define RAINIER_TFT_ENABLE	0x80
 #define RAINIER_TFT_PET_MASK	0x03
@@ -201,83 +201,86 @@ static int __init rainier_tft_init(void)
 	return 0;
 }
 
-static int rainier_wled_update_status(struct backlight_device *bd)
+static const u8 rainier_kbl_full[RAINIER_KBL_BANKS] = { 0xB0, 0x90, 0xB0, 0xB0 };
+
+static int rainier_kbl_update_status(struct backlight_device *bd)
 {
 	int level = backlight_is_blank(bd) ? 0 : bd->props.brightness;
-	u8 val, sync = 0, lsb, msb;
-	u16 val12;
-	int ret;
+	u8 orig_sel = 0, sel, byp = 0, pwm;
+	int b, ret;
 
 	if (!rainier_ssbi_dev)
 		return -ENODEV;
-
-	if (level <= 0) {
-		ssbi_read(rainier_ssbi_dev, RAINIER_WLED_MOD_CTRL, &val, 1);
-		val &= ~0x01;
-		return ssbi_write(rainier_ssbi_dev, RAINIER_WLED_MOD_CTRL, &val, 1);
-	}
-
+	if (level < 0)
+		level = 0;
 	if (level > 255)
 		level = 255;
-	val12 = (level * 4095) / 255;
-	lsb = val12 & 0xff;
-	msb = (val12 >> 8) & 0x0f;
 
-	ssbi_write(rainier_ssbi_dev, RAINIER_WLED_BRIGHT0_L, &lsb, 1);
-	ssbi_write(rainier_ssbi_dev, RAINIER_WLED_BRIGHT0_H, &msb, 1);
-	ssbi_write(rainier_ssbi_dev, RAINIER_WLED_BRIGHT1_L, &lsb, 1);
-	ssbi_write(rainier_ssbi_dev, RAINIER_WLED_BRIGHT1_H, &msb, 1);
-	ssbi_write(rainier_ssbi_dev, RAINIER_WLED_BRIGHT2_L, &lsb, 1);
-	ssbi_write(rainier_ssbi_dev, RAINIER_WLED_BRIGHT2_H, &msb, 1);
+	ret = ssbi_read(rainier_ssbi_dev, RAINIER_KBL_SELECT, &orig_sel, 1);
+	if (ret)
+		return ret;
 
-	ssbi_read(rainier_ssbi_dev, RAINIER_WLED_SYNC, &sync, 1);
-	val = sync | 0x07;
-	ssbi_write(rainier_ssbi_dev, RAINIER_WLED_SYNC, &val, 1);
-	udelay(20);
-	val = sync & ~0x07;
-	ssbi_write(rainier_ssbi_dev, RAINIER_WLED_SYNC, &val, 1);
+	for (b = 0; b < RAINIER_KBL_BANKS; b++) {
+		sel = (orig_sel & ~0x03) | (b & 0x03);
+		ret = ssbi_write(rainier_ssbi_dev, RAINIER_KBL_SELECT, &sel, 1);
+		if (ret)
+			break;
 
-	ssbi_read(rainier_ssbi_dev, RAINIER_WLED_MOD_CTRL, &val, 1);
-	val |= 0x01;
-	ret = ssbi_write(rainier_ssbi_dev, RAINIER_WLED_MOD_CTRL, &val, 1);
+		ret = ssbi_read(rainier_ssbi_dev, RAINIER_KBL_BYPASS, &byp, 1);
+		if (ret)
+			break;
+		if (!(byp & RAINIER_KBL_BYPASS_EN)) {
+			byp |= RAINIER_KBL_BYPASS_EN;
+			ret = ssbi_write(rainier_ssbi_dev, RAINIER_KBL_BYPASS, &byp, 1);
+			if (ret)
+				break;
+		}
+
+		pwm = (level * rainier_kbl_full[b]) / 255;
+		ret = ssbi_write(rainier_ssbi_dev, RAINIER_KBL_PWM, &pwm, 1);
+		if (ret)
+			break;
+	}
+
+	ssbi_write(rainier_ssbi_dev, RAINIER_KBL_SELECT, &orig_sel, 1);
 	return ret;
 }
 
-static const struct backlight_ops rainier_wled_ops = {
-	.update_status = rainier_wled_update_status,
+static const struct backlight_ops rainier_kbl_ops = {
+	.update_status = rainier_kbl_update_status,
 };
 
-static int __init rainier_wled_register(void)
+static int __init rainier_kbl_register(void)
 {
 	struct backlight_properties props;
 	struct backlight_device *bd;
-	u8 r25a = 0, r25b = 0, r25e = 0, r25f = 0, r260 = 0, r269 = 0;
+	u8 cur = 0, sel = 0, scan = 0, mod = 0, cfg = 0;
 
 	if (!rainier_ssbi_dev)
 		return 0;
 
-	ssbi_read(rainier_ssbi_dev, RAINIER_WLED_MOD_CTRL, &r25a, 1);
-	ssbi_read(rainier_ssbi_dev, 0x25B, &r25b, 1);
-	ssbi_read(rainier_ssbi_dev, RAINIER_WLED_SYNC, &r25e, 1);
-	ssbi_read(rainier_ssbi_dev, RAINIER_WLED_BRIGHT0_L, &r25f, 1);
-	ssbi_read(rainier_ssbi_dev, RAINIER_WLED_BRIGHT0_H, &r260, 1);
-	ssbi_read(rainier_ssbi_dev, RAINIER_WLED_CURR_SINK, &r269, 1);
-	pr_info("rainier-wled: boot 25a=%02x 25b=%02x 25e=%02x 25f=%02x 260=%02x 269=%02x\n",
-		r25a, r25b, r25e, r25f, r260, r269);
+	/* Read-only probe: log BB10-inherited KPDBL state without writing */
+	ssbi_read(rainier_ssbi_dev, RAINIER_KBL_CURRENT, &cur, 1);
+	ssbi_read(rainier_ssbi_dev, RAINIER_KBL_SELECT, &sel, 1);
+	ssbi_read(rainier_ssbi_dev, RAINIER_KBL_SCAN, &scan, 1);
+	ssbi_read(rainier_ssbi_dev, RAINIER_KBL_MODULE, &mod, 1);
+	ssbi_read(rainier_ssbi_dev, RAINIER_KBL_CFG, &cfg, 1);
+	pr_info("rainier-kbd: boot 278=%02x 27b=%02x 27c=%02x 27e=%02x 27f=%02x\n",
+		cur, sel, scan, mod, cfg);
 
 	memset(&props, 0, sizeof(props));
 	props.type = BACKLIGHT_RAW;
 	props.max_brightness = 255;
-	props.brightness = 180;
+	props.brightness = 255;
 
-	bd = backlight_device_register("rainier-wled", rainier_ssbi_dev, NULL,
-				       &rainier_wled_ops, &props);
+	bd = backlight_device_register("rainier-kbd", rainier_ssbi_dev, NULL,
+				       &rainier_kbl_ops, &props);
 	if (IS_ERR(bd)) {
-		pr_err("rainier-wled: register failed (%ld)\n", PTR_ERR(bd));
+		pr_err("rainier-kbd: register failed (%ld)\n", PTR_ERR(bd));
 		return PTR_ERR(bd);
 	}
-	pr_info("rainier-wled: registered /sys/class/backlight/rainier-wled (inherited brightness, max=255)\n");
+	pr_info("rainier-kbd: registered /sys/class/backlight/rainier-kbd (max=255)\n");
 	return 0;
 }
 late_initcall(rainier_tft_init);
-late_initcall_sync(rainier_wled_register);
+late_initcall_sync(rainier_kbl_register);

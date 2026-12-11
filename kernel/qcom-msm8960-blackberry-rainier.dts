@@ -137,6 +137,39 @@
 		post-power-on-delay-ms = <200>;
 		power-off-delay-us = <20000>;
 	};
+
+	/*
+	 * Stage 2: 3 physical side buttons on PM8922 GPIOs (1-based physical pin
+	 * numbers per PM8XXX_GPIO_PHYSICAL_OFFSET=1 in pinctrl-ssbi-gpio.c):
+	 *   Vol+   = PM GPIO 16 (pmirq 207)
+	 *   Vol-   = PM GPIO 17 (pmirq 208)
+	 *   Middle = PM GPIO 37 (pmirq 228)
+	 */
+	gpio-keys {
+		compatible = "gpio-keys";
+		autorepeat;
+
+		volume-up {
+			label = "Volume Up";
+			gpios = <&pm8921_gpio 16 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+		};
+
+		volume-down {
+			label = "Volume Down";
+			gpios = <&pm8921_gpio 17 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <15>;
+		};
+
+		mute {
+			label = "Mute / Middle";
+			gpios = <&pm8921_gpio 37 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_MUTE>;
+			debounce-interval = <15>;
+		};
+	};
 };
 
 &soc {
@@ -151,7 +184,7 @@
 		#size-cells = <1>;
 		syscon-tcsr = <&tcsr>;
 		qcom,mode = <GSBI_PROT_I2C_UART>;
-		status = "disabled";
+		status = "okay";
 
 		gsbi9_serial: serial@1a140000 {
 			compatible = "qcom,msm-uartdm-v1.3", "qcom,msm-uartdm";
@@ -160,6 +193,57 @@
 			clocks = <&gcc GSBI9_UART_CLK>, <&gcc GSBI9_H_CLK>;
 			clock-names = "core", "iface";
 			status = "disabled";
+		};
+
+		/* LCD backlight IC (LM3585 at 0x31) — keep BB10 GPIO 95/96 mux untouched */
+		gsbi9_i2c: i2c@1a180000 {
+			compatible = "qcom,i2c-qup-v1.1.1";
+			reg = <0x1a180000 0x1000>;
+			interrupts = <GIC_SPI 190 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&gcc GSBI9_QUP_CLK>, <&gcc GSBI9_H_CLK>;
+			clock-names = "core", "iface";
+			assigned-clocks = <&gcc GSBI9_QUP_CLK>;
+			assigned-clock-rates = <15060000>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+		};
+	};
+
+	/* --- Stage 2: Synaptics TM2425-002 Touchscreen on GSBI11 I2C (0x67, IRQ GPIO 67) --- */
+	gsbi11: gsbi@12440000 {
+		compatible = "qcom,gsbi-v1.0.0";
+		reg = <0x12440000 0x100>;
+		ranges;
+		cell-index = <11>;
+		clocks = <&gcc GSBI11_H_CLK>;
+		clock-names = "iface";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		syscon-tcsr = <&tcsr>;
+		qcom,mode = <GSBI_PROT_I2C>;
+		status = "okay";
+
+		gsbi11_i2c: i2c@12460000 {
+			compatible = "qcom,i2c-qup-v1.1.1";
+			reg = <0x12460000 0x1000>;
+			interrupts = <GIC_SPI 194 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&gcc GSBI11_QUP_CLK>, <&gcc GSBI11_H_CLK>;
+			clock-names = "core", "iface";
+			assigned-clocks = <&gcc GSBI11_QUP_CLK>;
+			assigned-clock-rates = <15060000>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			touchscreen@67 {
+				compatible = "syna,rmi4-i2c";
+				reg = <0x67>;
+				interrupts-extended = <&tlmm 67 IRQ_TYPE_EDGE_FALLING>;
+				syna,startup-delay-ms = <100>;
+			};
 		};
 	};
 
@@ -234,8 +318,12 @@
 	status = "disabled";
 };
 
+/*
+ * PM8922 GPIOs (pinctrl-ssbi-gpio.c is read-only at probe; only requested
+ * side-button GPIOs 15/16/36 are touched by gpio-keys).
+ */
 &pm8921_gpio {
-	status = "disabled";
+	status = "okay";
 };
 
 &pm8921_xoadc {
@@ -352,4 +440,20 @@
 		reg = <0x36>;
 		maxim,rsns-microohm = <10000>;
 	};
+};
+
+/* --- Stage 2: Q5 LCD Backlight (LM3585 at 0x31 on GSBI2 I2C, per bkltHAL-rainier.so) --- */
+&gsbi2 {
+	qcom,mode = <GSBI_PROT_I2C>;
+	status = "okay";
+};
+
+&gsbi2_i2c {
+	/delete-property/ pinctrl-0;
+	/delete-property/ pinctrl-1;
+	/delete-property/ pinctrl-names;
+	assigned-clocks = <&gcc GSBI2_QUP_CLK>;
+	assigned-clock-rates = <15060000>;
+	clock-frequency = <100000>;
+	status = "okay";
 };

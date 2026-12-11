@@ -106,11 +106,12 @@ This is exactly how we caught the 41-minute `rcu_preempt` stall / PM8922 unclaim
 | **`SYM` + `Backspace`** | **`Escape`** |
 | **`SYM` + `Space`** | **`Tab`** |
 | **`SYM` + `W/E/R/S/D/F/Z/X/C`** | Numbers **`1`–`9`** (`0` has its own key) |
-| **`Alt + Enter`** | Open terminal (`xfce4-terminal`, UTF-8) |
+| **`Alt + Enter`** | Open terminal (`xfce4-terminal --disable-server`, UTF-8) |
 | **`Alt + Space`** | App launcher (`rofi`) |
-| **`Alt + u` / `Alt + d`** | **Up / Down** arrow |
-| **`Alt + t` / `Alt + g`** | **Page Up / Page Down** (TUIs; add `Left aA` for terminal scrollback) |
-| **`SYM + Left aA + h/j/k/l`** | Left / Down / Up / Right arrows |
+| **`Vol+` / `Vol-`** | **Up / Down** arrow (`Alt + Vol+/Vol-` = Page scroll up/down) |
+| **`Middle` / `Alt + Middle`** | **Open new workspace** / **Close current workspace** |
+| **Touchscreen Swipe L/R & U/D** | Fast cursor **Left/Right** / smooth **Scroll Up/Down** (quick tap = click) |
+| **Power (short / hold 3 s)** | **0 ms screen + keyboard sleep/wake** / **Clean reboot to BB10** |
 | **`Alt + p`** | Take 720×720 PNG screenshot → `/root/Pictures/q5-*.png` |
 | **`Alt + s`** | Show on-screen Q5 shortcut cheat sheet (`q5-help`) |
 | **`Alt + q`** | Close active window |

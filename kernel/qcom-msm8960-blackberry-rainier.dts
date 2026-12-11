@@ -52,9 +52,55 @@
 	cpus {
 		cpu@0 {
 			enable-method = "qcom,rainier-park-smp";
+			clocks = <&kraitcc 0>;
+			clock-names = "cpu";
+			operating-points-v2 = <&cpu_opp_table>;
 		};
 		cpu@1 {
 			enable-method = "qcom,rainier-park-smp";
+			clocks = <&kraitcc 1>;
+			clock-names = "cpu";
+			operating-points-v2 = <&cpu_opp_table>;
+		};
+	};
+
+	kraitcc: clock-controller {
+		compatible = "qcom,krait-cc-v1";
+		#clock-cells = <1>;
+		clocks = <&gcc PLL9>, <&gcc PLL10>, <&gcc PLL12>,
+			 <&acc0>, <&acc1>, <&l2cc>;
+		clock-names = "hfpll0", "hfpll1", "hfpll_l2",
+			      "acpu0_aux", "acpu1_aux", "acpu_l2_aux";
+	};
+
+	/*
+	 * Independent per-core Krait frequency scaling (384 MHz .. 1242 MHz).
+	 * Capped at BB10's verified boot frequency (1242 MHz) so BB10's inherited
+	 * core rail voltage is guaranteed safe across all OPPs without SAW VREG writes.
+	 */
+	cpu_opp_table: opp-table-cpu {
+		compatible = "operating-points-v2";
+
+		opp-384000000 {
+			opp-hz = /bits/ 64 <384000000>;
+		};
+		opp-486000000 {
+			opp-hz = /bits/ 64 <486000000>;
+		};
+		opp-648000000 {
+			opp-hz = /bits/ 64 <648000000>;
+		};
+		opp-810000000 {
+			opp-hz = /bits/ 64 <810000000>;
+		};
+		opp-972000000 {
+			opp-hz = /bits/ 64 <972000000>;
+		};
+		opp-1134000000 {
+			opp-hz = /bits/ 64 <1134000000>;
+		};
+		opp-1242000000 {
+			opp-hz = /bits/ 64 <1242000000>;
 		};
 	};
 
@@ -200,8 +246,6 @@
 			bluetooth {
 				compatible = "brcm,bcm4334-bt";
 				shutdown-gpios = <&tlmm 80 GPIO_ACTIVE_HIGH>;
-				device-wakeup-gpios = <&tlmm 38 GPIO_ACTIVE_HIGH>;
-				host-wakeup-gpios = <&tlmm 15 GPIO_ACTIVE_HIGH>;
 				max-speed = <921600>;
 			};
 		};

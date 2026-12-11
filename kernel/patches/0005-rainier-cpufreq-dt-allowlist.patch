@@ -1,0 +1,25 @@
+From: Project Rainier Contributors
+Subject: [PATCH] cpufreq: dt-platdev: allowlist blackberry,rainier for cpufreq-dt
+
+qcom,msm8960 is listed in cpufreq-dt-platdev's blocklist because upstream
+expects qcom-cpufreq-nvmem + QFPROM speedbin nvmem cells. On BlackBerry Q5
+(blackberry,rainier), we provide a conservative operating-points-v2 table
+(384..1242 MHz, capped at BB10's verified boot clock) without voltage
+scaling. Add blackberry,rainier to allowlist[] so cpufreq-dt instantiates
+directly for independent per-core Krait frequency scaling.
+
+Verified live on BlackBerry Q5 (SQR100-3, R094 Rev 14, Boot #30):
+policy0 and policy1 scale across 384/486/648/810/972/1134/1242 MHz under
+schedutil, dropping idle CPU temperatures by 5-6 C.
+---
+ drivers/cpufreq/cpufreq-dt-platdev.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/cpufreq/cpufreq-dt-platdev.c b/drivers/cpufreq/cpufreq-dt-platdev.c
+--- a/drivers/cpufreq/cpufreq-dt-platdev.c
++++ b/drivers/cpufreq/cpufreq-dt-platdev.c
+@@ -26,6 +26,7 @@ static const struct of_device_id allowlist[] __initconst = {
++	{ .compatible = "blackberry,rainier", },
+ 	{ .compatible = "allwinner,sun4i-a10", },
+ 	{ .compatible = "allwinner,sun5i-a10s", },
+ 	{ .compatible = "allwinner,sun5i-a13", },

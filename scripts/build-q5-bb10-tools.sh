@@ -122,5 +122,22 @@ python3 -I "$ROOT/bb10/common/check-no-sdk-code.py" "$LDW/handoff-loader.map" "$
 python3 -I "$ROOT/bb10/loader/static-checks.py" "$LDW/handoff-loader.objdump-bfd.txt" "$LDW/handoff-loader.nm.txt" "$LDW" handoff-loader
 cp "$LDW/handoff-loader" /out/handoff-loader
 chmod 755 /out/handoff-loader
-(cd /out && sha256sum pmem-object payload.bin payload-tz.bin handoff-loader | tee SHA256SUMS)
+
+echo "=== 4. Build tzwdt-state (OUT_PREFIX=/tmp/rainier-diag/) ==="
+TZW="$ROOT/bb10/tz-watchdog-state/tzwdt-state.c"
+TW="$WORK/tzwdt"
+mkdir -p "$TW"
+"$NDK/clang" -x c --target=armv7-none-linux-gnueabi -march=armv7-a -marm -mfloat-abi=softfp \
+    -U__linux__ -U__linux -D__QNXNTO__ -D__ARM__ -D__LITTLEENDIAN__ -D_QNX_SOURCE -D_C99 \
+    -DOUT_PREFIX="\"/tmp/rainier-diag/\"" \
+    -std=gnu17 -O2 -Wall -fPIE -nostdlibinc -isystem "$QNX/usr/include" \
+    -I "$PROFILE" -I "$(dirname "$TZW")" -c "$TZW" -o "$TW/tzwdt-state.o"
+"$ROOT/bb10/common/build-start.sh" "$NDK" "$TW"
+(cd "$TW" && "$LD" -pie --no-undefined --hash-style=both --build-id=sha1 \
+    -z relro -z now -z noexecstack -z max-page-size=4096 --dynamic-linker=/usr/lib/ldqnx.so.2 \
+    -o tzwdt-state bb2droid-start.o bb2droid-start-libc.o tzwdt-state.o "$QNX/armle-v7/lib/libc.so.3")
+cp "$TW/tzwdt-state" /out/tzwdt-state
+chmod 755 /out/tzwdt-state
+
+(cd /out && sha256sum pmem-object payload.bin payload-tz.bin handoff-loader tzwdt-state | tee SHA256SUMS)
 '

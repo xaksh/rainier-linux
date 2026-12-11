@@ -46,7 +46,8 @@ Verified on a real **BlackBerry Q5 `SQR100-3` (`MSM8960_V3.2.1.1_F_R094_Rev:14`)
 | **LCD & 4-Bank Keyboard Backlight** | ✅ Verified | `LM3585` (`GSBI2 0x31`, brightness-only frame `0x0f`) + PM8922 KPDBL 4-bank (`/sys/class/backlight/rainier-kbd`, master on/off) |
 | **Haptic Vibrator** | ✅ Verified | PM8922 `VIB_DRV` (`pm8xxx_vib_ffmemless` force-feedback input + `/usr/local/bin/q5-vibe`) |
 | **All 4 Sensors (`GSBI12`)** | ✅ Verified | ST **`L3GD20`** gyro (`0x6a`) + **`AMI306`** mag (`0x0e`) via IIO, ST **`LIS3DSH`** accel (`0x1d`) + ALS (`0x38`) via `/usr/local/bin/q5-sensors` |
-| **BCM4334 Bluetooth (`GSBI6`)** | 🟡 Bring-Up | `hci0` probes over 4-wire UART & loads stock `BCM4334B0.hcd` (`build 2517`, 432 cmds / 0 err); tuning `max-speed` (`921600`) for scan/A2DP |
+| **BCM4334 Bluetooth (`GSBI6`)** | ✅ Verified | `hci0` over 4-wire UART (`921600` baud), auto-loads stock `BCM4334B0.hcd` (`build 2517`, `bt-up`), live Classic + BLE scanning (`BlueZ 5.82`) |
+| **Krait Per-Core `cpufreq`** | ✅ Verified | `kpss-xcc` + `krait-cc-v1` + `cpufreq-dt` (`schedutil`), independent `policy0`/`policy1` across `384–1242 MHz` (idle temps down 5–6 °C) |
 | **Power Button Sleep / Wake** | ✅ Verified | `q5-pwrkeyd` on `pmic8xxx_pwrkey`: short press = 0 ms pocket sleep/wake (Wi-Fi/SSH stay up); hold 3s = clean reboot to BB10 |
 | **BCM4334 Wi-Fi (`wlan0`)** | ✅ Verified | `SDCC4` 48 MHz 4-bit SD High-Speed (~600 KB/s sustained, zero `MCI DATA ERR`) |
 | **USB NCM Ethernet + SSH** | ✅ Verified | `usb0` (`172.16.42.1/24`), instant host SSH & high-speed tunnel |
@@ -57,8 +58,8 @@ Verified on a real **BlackBerry Q5 `SQR100-3` (`MSM8960_V3.2.1.1_F_R094_Rev:14`)
 
 | Subsystem | Status | Notes |
 | --- | :---: | --- |
-| **Bluetooth Scan & A2DP Audio** | 🔧 Next (Boot #30) | Lower `GSBI6` `max-speed` to `921600` (within `base_baud=1687500`) + auto-load `BCM4334B0.hcd` for live BT pairing & A2DP |
-| **CPU Frequency Scaling (`cpufreq`)** | 📋 Planned | Krait `384 MHz` ↔ `1.512 GHz` OPP table + `qcom-spm` `cpuidle` + RGB notification LED + USB OTG host mode |
+| **Bluetooth A2DP Audio & Pairing** | 🔧 Next | PipeWire / BlueZ A2DP headphones & speaker streaming over working `hci0` |
+| **RGB Notification LED & USB OTG** | 📋 Planned | PM8922 LPG RGB LED + USB host mode / OTG |
 | **3D GPU & DRM/KMS (`Adreno 225`)** | 🧪 Stretch | Mainline `qcom-msm8960.dtsi` lacks `gpu`/`mdp4` nodes; needs `a225` FW, `mmcc-msm8960`, `iommu`, and `drm/msm` + `freedreno` |
 | **Internal Audio (Speaker / Jack / Mic)** | ❌ Not Supported | Qualcomm `WCD9310` over SLIMbus + LPASS/Q6 DSP (use Bluetooth A2DP instead) |
 | **Cellular Modem, Cameras, GPS, NFC** | ❌ Not Supported | Tied to proprietary BB10/Q6/ISP firmware stacks; out of scope |

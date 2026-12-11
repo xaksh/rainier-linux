@@ -47,7 +47,7 @@ Verified on a real **BlackBerry Q5 `SQR100-3` (`MSM8960_V3.2.1.1_F_R094_Rev:14`)
 | **Haptic Vibrator** | ✅ Verified | PM8922 `VIB_DRV` (`pm8xxx_vib_ffmemless` force-feedback input + `/usr/local/bin/q5-vibe`) |
 | **All 4 Sensors (`GSBI12`)** | ✅ Verified | ST **`L3GD20`** gyro (`0x6a`) + **`AMI306`** mag (`0x0e`) via IIO, ST **`LIS3DSH`** accel (`0x1d`) + ALS (`0x38`) via `/usr/local/bin/q5-sensors` |
 | **BCM4334 Bluetooth (`GSBI6`)** | ✅ Verified | `hci0` over 4-wire UART (`921600` baud), auto-loads stock `BCM4334B0.hcd` (`build 2517`, `bt-up`), live Classic + BLE scanning (`BlueZ 5.82`) |
-| **Krait Per-Core `cpufreq`** | ✅ Verified | `kpss-xcc` + `krait-cc-v1` + `cpufreq-dt` (`schedutil`), independent `policy0`/`policy1` across `384–1242 MHz` (idle temps down 5–6 °C) |
+| **Krait Per-Core DVFS (`cpufreq` + SAW2)** | ✅ Verified | `kpss-xcc` + `krait-cc-v1` + `saw0_vreg`/`saw1_vreg` (`cpufreq-dt`), independent `policy0`/`policy1` across `384–1242 MHz` & `950–1225 mV` + `q5-powerd` / `q5-power` AC/BAT auto-scaling |
 | **Power Button Sleep / Wake** | ✅ Verified | `q5-pwrkeyd` on `pmic8xxx_pwrkey`: short press = 0 ms pocket sleep/wake (Wi-Fi/SSH stay up); hold 3s = clean reboot to BB10 |
 | **BCM4334 Wi-Fi (`wlan0`)** | ✅ Verified | `SDCC4` 48 MHz 4-bit SD High-Speed (~600 KB/s sustained, zero `MCI DATA ERR`) |
 | **USB NCM Ethernet + SSH** | ✅ Verified | `usb0` (`172.16.42.1/24`), instant host SSH & high-speed tunnel |

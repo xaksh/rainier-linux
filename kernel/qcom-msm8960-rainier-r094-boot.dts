@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * BlackBerry Q5 R094 -- FIRST-BOOT device tree.
+ *
+ * This is the conservative R094 reference tree (qcom-msm8960-rainier-r094.dts)
+ * with exactly the overrides a real hand-off from BB10 needs, and nothing more:
+ *
+ *   - GSBI9 and its UARTDM are turned ON so the decompressor's earlycon can
+ *     find them via /chosen/stdout-path.  The console runs on the clock BB10
+ *     already left programmed (7.3728 MHz, VERIFIED); the kernel does not
+ *     reprogram it (inherit-state; see rainier-device.fragment).
+ *   - /chosen/bootargs requests `earlycon` so the msm_serial_dm earlycon is
+ *     active from the first kernel instruction.  The launcher may override
+ *     this via its ATAG command line (CMDLINE_FROM_BOOTLOADER); this is the
+ *     fallback and documents intent.
+ *
+ * This DTB is what gets appended to the zImage for the phone.  Every other
+ * controller stays exactly as the reference tree left it (disabled until
+ * proven), so this adds no new assumptions beyond "talk to the console".
+ */
+#include "qcom-msm8960-rainier-r094.dts"
+
+/ {
+	chosen {
+		/* earlycon with no argument binds to /chosen/stdout-path above. */
+		bootargs = "earlycon root=/dev/ram0 rw rdinit=/init";
+	};
+
+	/*
+	 * Persistent RAM console (ramoops). Console + dmesg land here and survive a
+	 * WARM reset, so the first boot can be read back from RAM after the phone
+	 * resets to BB10 -- no serial cable (docs/rainier-ramconsole.md).
+	 *
+	 * ADDRESS: 0xBF000000, the top 1 MiB of RAM bank 0 (ends 0xBF0FFFFF), inside
+	 * declared memory so it reserves cleanly and also exists in the QEMU "virt"
+	 * 2 GiB map for validation. On the HANDSET this should instead point at the
+	 * BB10 pmem-object-reserved preserved-memory region (~0xBF1F7000 on the
+	 * Classic) so BB10 is guaranteed not to clobber it across the warm reset;
+	 * the launcher can pass that address. 0xBF000000 is the validate-everywhere
+	 * default. CONFIRM the preserved region on R094 before relying on it.
+	 */
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		ramoops@bf000000 {
+			compatible = "ramoops";
+			reg = <0xbf000000 0x100000>;	/* 1 MiB */
+			console-size = <0x80000>;	/* 512 KiB rolling console */
+			record-size = <0x8000>;		/* 32 KiB per dmesg/panic record */
+			pmsg-size = <0x8000>;		/* 32 KiB userspace /dev/pmsg0 */
+			ecc-size = <16>;
+		};
+	};
+};
+
+&gsbi9 {
+	status = "okay";
+};
+
+&gsbi9_serial {
+	status = "okay";
+};

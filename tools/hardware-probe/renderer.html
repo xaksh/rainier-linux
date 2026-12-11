@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rainier graphics check</title>
+  <style>
+    body { margin: 24px; font: 18px/1.5 sans-serif; color: #16222a; background: #f7f9fa; }
+    h1 { font-size: 24px; line-height: 1.2; }
+    pre { padding: 14px; background: #fff; border: 1px solid #b5c3ca; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>Rainier graphics check</h1>
+  <p>Share the renderer and the two graphics limits below.</p>
+  <pre id="result">JavaScript has not run.</pre>
+  <script>
+    (function () {
+      var result = document.getElementById("result");
+      var canvas = document.createElement("canvas");
+      var gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+      if (!gl) {
+        result.textContent = "WebGL is unavailable.";
+        return;
+      }
+
+      var debug = gl.getExtension("WEBGL_debug_renderer_info");
+      var renderer = debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL);
+      result.textContent = [
+        "WebGL: " + gl.getParameter(gl.VERSION),
+        "Renderer: " + (renderer || gl.getParameter(gl.RENDERER)),
+        "Renderer source: " + (renderer ? "Driver" : "Browser"),
+        "Vertex texture units: " + gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS),
+        "Varying vectors: " + gl.getParameter(gl.MAX_VARYING_VECTORS)
+      ].join("\n");
+    }());
+  </script>
+</body>
+</html>

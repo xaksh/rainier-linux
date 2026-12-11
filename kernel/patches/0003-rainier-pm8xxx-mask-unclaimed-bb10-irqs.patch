@@ -1,0 +1,43 @@
+From: Project Rainier Contributors
+Subject: [PATCH] mfd: qcom-pm8xxx: mask and clear unclaimed BB10-inherited PM8922 IRQs
+
+On a warm RAM-only handoff from BlackBerry 10 (QNX) to mainline Linux 7.3.8,
+PM8922 arrives with several interrupts still unmasked from BB10 (such as
+charger end-of-charge / battery status / RTC blocks). Because pm8xxx_probe()
+does not reset inherited PMIC IRQ masks, when an unclaimed PM8922 sub-IRQ
+fires (typically 35-55 minutes into USB-connected runtime),
+generic_handle_domain_irq() returns -EINVAL without masking or clearing the
+hardware bit, while pm8xxx_irq_handler() still returns IRQ_HANDLED.
+
+That leaves TLMM GPIO 104 (level-low) asserted indefinitely and livelocks
+CPU 0 in an infinite IRQ storm (detected on CPU 1 as rcu_preempt stalls with
+CPU 0 stuck at default_idle_call+0x4c right after cpsie i).
+
+Fix this by immediately masking and clearing any unclaimed pmirq inside
+pm8xxx_irq_block_handler() and logging it once via pr_warn_ratelimited().
+
+Verified live on BlackBerry Q5 (SQR100-3, R094 Rev 14): caught and masked
+pmirq 207 and pmirq 208 at uptime 2462 s (41 min) with zero stalls.
+---
+ drivers/mfd/qcom-pm8xxx.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/mfd/qcom-pm8xxx.c b/drivers/mfd/qcom-pm8xxx.c
+--- a/drivers/mfd/qcom-pm8xxx.c
++++ b/drivers/mfd/qcom-pm8xxx.c
+@@ -139,7 +139,14 @@ static int pm8xxx_irq_block_handler(struct pm_irq_chip *chip, int block)
+ 	/* Check IRQ bits */
+ 	for (i = 0; i < 8; i++) {
+ 		if (bits & (1 << i)) {
+ 			pmirq = block * 8 + i;
+-			generic_handle_domain_irq(chip->irqdomain, pmirq);
++			if (generic_handle_domain_irq(chip->irqdomain, pmirq)) {
++				u8 config = (i << PM_IRQF_BITS_SHIFT) |
++					    PM_IRQF_MASK_ALL | PM_IRQF_CLR;
++				pm8xxx_config_irq(chip, block, config);
++				pr_warn_ratelimited("pm8xxx: masked unclaimed pmirq %d (block %d bit %d)\n",
++						    pmirq, block, i);
++			}
+ 		}
+ 	}
+ 	return 0;

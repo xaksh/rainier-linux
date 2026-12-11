@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * BlackBerry Q5 SQR100-3, board R094 Rev 14 (Rainier HSPA).
+ *
+ * Reference description only: every board-specific controller stays
+ * disabled until its wiring is confirmed. Confidence tags follow AGENTS.md.
+ * Evidence: docs/memory-map.md, docs/peripherals.md,
+ * research/blackberry/r094-ifs.md.
+ */
+#include "qcom-msm8960.dtsi"
+
+/ {
+	model = "BlackBerry Q5 SQR100-3 (Rainier HSPA, R094)";
+	compatible = "qcom,msm8960";
+
+	/*
+	 * serial0: GSBI9 UARTDM, the stock BB10 default console route
+	 *   (ifs_variables.sh DCONF_GSBI_BASE=0x1a140000, VERIFIED offline).
+	 * serial1: GSBI8 UARTDM, the stock transmit-only USB-ID debug route
+	 *   (DCONF_USB_ID_GSBI_BASE=0x1a040000, which equals the upstream
+	 *   gsbi8_serial node; VERIFIED offline). Physical access is UNKNOWN.
+	 */
+	aliases {
+		serial0 = &gsbi9_serial;
+		serial1 = &gsbi8_serial;
+	};
+
+	/* 115200n8 follows the upstream MSM8960 boards (INFERRED). */
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/*
+	 * RAM banks handed to Linux. VERIFIED from the live R094 system-page map
+	 * (pidin syspage=asinfo, on-device 2026-12-08; see docs/q5-root-findings.md
+	 * and docs/ram-layout-sketch.md). These are the two large usable sysram
+	 * ranges, and they match the proven bb2droid Q20 choice. Every firmware
+	 * carve-out lies outside them: smem 0x80000000+2M, q6_fw 0x8d400000+6M,
+	 * lpass 0x8da00000+18M, tz 0x8f700000+1M, efs 0x8fb00000+3M, the QNX
+	 * startup/image region 0x8029eac4-0x81cc4227, and the 14 MiB preserved-
+	 * memory block at 0xbf1f7000 (where a hand-off keeps its trace/park page).
+	 */
+	/delete-node/ memory@80000000;
+
+	memory@90000000 {
+		device_type = "memory";
+		reg = <0x90000000 0x2f100000>,  /* 753 MiB, ends 0xbf0fffff, below reset_info/preservedmem */
+		      <0xc0000000 0x40000000>;  /* 1024 MiB */
+	};
+};
+
+&soc {
+	/*
+	 * GSBI9: addresses and SPI 189 from the pinned downstream kernel and
+	 * the stock serial configuration (VERIFIED by two sources).
+	 */
+	gsbi9: gsbi@1a100000 {
+		compatible = "qcom,gsbi-v1.0.0";
+		reg = <0x1a100000 0x100>;
+		ranges;
+		cell-index = <9>;
+		clocks = <&gcc GSBI9_H_CLK>;
+		clock-names = "iface";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		syscon-tcsr = <&tcsr>;
+		/* Two-wire UART plus I2C, as on the upstream CDP console (INFERRED). */
+		qcom,mode = <GSBI_PROT_I2C_UART>;
+		status = "disabled";
+
+		gsbi9_serial: serial@1a140000 {
+			compatible = "qcom,msm-uartdm-v1.3", "qcom,msm-uartdm";
+			reg = <0x1a140000 0x1000>, <0x1a100000 0x1000>;
+			interrupts = <GIC_SPI 189 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&gcc GSBI9_UART_CLK>, <&gcc GSBI9_H_CLK>;
+			clock-names = "core", "iface";
+			/*
+			 * Console VERIFIED on the handset: stock devc-sermsm8x60 on
+			 * this GSBI9 base, 115200 8N1 (live stty). The input clock is
+			 * 7,372,800 Hz (7372800 / 64 = 115200) — the literal clock
+			 * constant in the stock UART device-config devcfg_uart_asic_AF.so
+			 * (12x, one per GSBI UART) and in dalconfig-r094.so, so
+			 * GSBI9_UART_CLK targets 7.3728 MHz. See docs/q5-root-findings.md.
+			 */
+			/*
+			 * No pinctrl reference: the stock driver takes no pin
+			 * arguments, so the factory boot path leaves the mux set
+			 * (INFERRED). See gsbi9_uart_candidate_state below.
+			 */
+			status = "disabled";
+		};
+	};
+};
+
+&tlmm {
+	/*
+	 * Candidate GSBI9 UART pins, unreferenced on purpose. The MSM8960
+	 * pin controller offers the gsbi9 function only on gpio93-96
+	 * (VERIFIED, Linux 7.3.8 pinctrl-msm8960.c). TX/RX on the first two
+	 * pins follows the GSBI UART convention and the downstream gpiomux
+	 * (8 mA, pull-down) is a reference board setting (both INFERRED).
+	 * The R094 routing of these pins is UNKNOWN.
+	 */
+	gsbi9_uart_candidate_state: gsbi9-uart-candidate-state {
+		pins = "gpio93", "gpio94";
+		function = "gsbi9";
+		drive-strength = <8>;
+		bias-pull-down;
+	};
+};
+
+/* Keep both storage controllers off until slot ownership is established. */
+&sdcc1 {
+	status = "disabled";
+};
+
+&sdcc3 {
+	status = "disabled";
+};

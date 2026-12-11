@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * BlackBerry Q5 (SQR100-3 / R094 Rev 14, Rainier) Mainline Linux 7.x Device Tree
+ *
+ * Verified ground truth from live BB10 10.3.3.3216 (radio 10.3.3.3217) captures:
+ *   - SoC: MSM8960 (2x Krait, 1512 MHz, CPUID 0x511f04d4), 2 GiB RAM
+ *   - PMIC: PM8922 (SSBI 0x0E8 = 0x0A, rev 3) on ssbi@500000
+ *   - AP WDT: timer@200a000 + cpu-offset 0x80000 -> effective 0x0208a000
+ *     (NEVER probe raw 0x0200a000!)
+ *   - PMIC WDT: SSBI 0x2B1 = 0xC6 (53-54 s bite if unkicked)
+ *   - TZ WDT: bide-msm8x60 (3e5cf92e...) + trustzone-msm8x60 (b36192c3...), ~480 s
+ *   - Storage: microSD = SDCC3 (0x12180000, QNX idx=2, L6=2.95V, L7=2.95/1.80V)
+ *              eMMC = SDCC1 (0x12400000, QNX idx=0, L5=2.95V) -- HARD DISABLED!
+ *   - Core rails (inherited from BB10):
+ *       VDD_DIG = S3 (1.05 V), VDD_MEM (MX) = L24 (0x0DC = 0x98 = 1.05 V),
+ *       L25 (0x0DE = 0xA8 = 1.25 V) = mem/codec PAM rail (NOT VDD_MEM!),
+ *       HFPLL = S8 (2.05 V) + L23 (1.80 V),
+ *       USB = L3 (3.075 V, 0xDF) + L4 (1.80 V, 0xC6) + LVS8
+ *   - Stage-2 Display/Touch rails (Q5 overrides vs Classic Q20):
+ *       Display: LDO10 = 2.85 V (Classic 2.20 V), LDO17 = 1.80 V, DSI PHY LDO2 = 1.20 V
+ *       Touch (Synaptics TM2425-002): LDO8 = 3.00 V (Classic 2.85 V), LVS2,
+ *       reset = GPIO 89, irq = GPIO 67
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include "qcom-msm8960.dtsi"
+#include "pm8921.dtsi"
+
+/ {
+	model = "BlackBerry Q5 SQR100-3 (Rainier R094 Rev 14)";
+	compatible = "blackberry,rainier", "qcom,msm8960";
+
+	aliases {
+		serial0 = &gsbi9_serial;
+		serial1 = &gsbi8_serial;
+	};
+
+	chosen {
+		/*
+		 * Boot #2 safety args:
+		 *   - NO earlycon / stdout-path (GSBI9 UART clocks are OFF on production BB10)
+		 *   - maxcpus=1: single-core bring-up (avoids secondary CPU warmboot issues)
+		 *   - clk_ignore_unused + pd_ignore_unused: keep BB10-inherited clocks/PDs alive
+		 *   - root=/dev/mmcblk0p2 rootwait: direct microSD rootfs (no initramfs LABEL dependency)
+		 *   - rainier.tft=pet: pet PM8922 0x2B1 every 20 s for full 8-10 min TZ runway
+		 */
+		bootargs = "rainier_smp=boot cpuidle.off=1 clk_ignore_unused pd_ignore_unused root=/dev/mmcblk0p2 rootwait rw rainier.tft=off q20_park=0xbff7b000 q20_fb=video console=tty0 brcmfmac.roamoff=1";
+	};
+
+	/* Release CPU1 from handoff-loader's park stub (no TZ/SAW/ACC writes) */
+	cpus {
+		cpu@0 {
+			enable-method = "qcom,rainier-park-smp";
+		};
+		cpu@1 {
+			enable-method = "qcom,rainier-park-smp";
+		};
+	};
+
+	/*
+	 * Verified Q5 R094 sysram banks from `pidin syspage=asinfo` (2026-12-08).
+	 * Strictly excludes ALL firmware / TrustZone / BB10 preserved carve-outs:
+	 *   0x80000000-0x80288fff : smem, brl_readram, startup_log, bootrom*, hwv, mct, hwioconfig
+	 *   0x8029eac4-0x81cc4227 : QNX startup + IFS
+	 *   0x86431000-0x8d3fffff : unnamed + q6_memory_hole (0x88400000 + 80 MiB)
+	 *   0x8d400000-0x8d9fffff : q6_fw (6 MiB)
+	 *   0x8da00000-0x8ebfffff : lpass (18 MiB)
+	 *   0x8f700000-0x8f7fffff : tz (TrustZone, 1 MiB -- instant abort if touched!)
+	 *   0x8fb00000-0x8fdfffff : efs (3 MiB)
+	 *   0xbf1f6000-0xbfffffff : reset_info, preservedmem (14 MiB), ringbuffer, ramdump
+	 */
+	/delete-node/ memory@80000000;
+
+	memory@90000000 {
+		device_type = "memory";
+		reg = <0x90000000 0x2f100000>,  /* 753 MiB: 0x90000000..0xbf0fffff */
+		      <0xc0000000 0x40000000>;  /* 1024 MiB: 0xc0000000..0xffffffff */
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * Persistent RAM console (256 KiB) inside BB10 preservedmem (bb2droid_trace + 0x40000).
+		 * BB10 zeroes normal sysram (0x90000000..0xbf1f5fff) on reboot, but preserves
+		 * 0xbf1f7000..0xbfff6fff intact across warm resets.
+		 */
+		ramoops@bff3b000 {
+			compatible = "ramoops";
+			reg = <0xbff3b000 0x40000>;
+			no-map;
+			console-size = <0x30000>;
+			record-size = <0x8000>;
+			pmsg-size = <0x4000>;
+			ecc-size = <16>;
+		};
+	};
+
+	/*
+	 * Stage-2 Display takeover (MDP4 + DSI1 command mode, 720x720).
+	 * Supplies GIC SPI IRQ numbers to rainier_fb.c (MDP=75, DSI1=82).
+	 */
+	rainier_fb: rainier-fb {
+		compatible = "blackberry,rainier-fb";
+		interrupts = <GIC_SPI 75 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 82 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "mdp", "dsi1";
+	};
+
+	/*
+	 * Inherited BB10 USB HS1 PHY rails (L3 = 3.075 V, L4 = 1.80 V).
+	 * phy-qcom-usb-hs calls regulator_set_voltage_triplet(v3p3, 3.05..3.30 V),
+	 * which fails with -EINVAL on a dummy regulator.
+	 */
+	vusb_3p3: vusb-3p3-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "USB HS1 3.075V";
+		regulator-min-microvolt = <3075000>;
+		regulator-max-microvolt = <3075000>;
+		regulator-always-on;
+	};
+
+	vusb_1p8: vusb-1p8-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "USB HS1 1.8V";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+	};
+
+	wlan_pwrseq: wlan-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&tlmm 79 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <200>;
+		power-off-delay-us = <20000>;
+	};
+};
+
+&soc {
+	gsbi9: gsbi@1a100000 {
+		compatible = "qcom,gsbi-v1.0.0";
+		reg = <0x1a100000 0x100>;
+		ranges;
+		cell-index = <9>;
+		clocks = <&gcc GSBI9_H_CLK>;
+		clock-names = "iface";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		syscon-tcsr = <&tcsr>;
+		qcom,mode = <GSBI_PROT_I2C_UART>;
+		status = "disabled";
+
+		gsbi9_serial: serial@1a140000 {
+			compatible = "qcom,msm-uartdm-v1.3", "qcom,msm-uartdm";
+			reg = <0x1a140000 0x1000>, <0x1a100000 0x1000>;
+			interrupts = <GIC_SPI 189 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&gcc GSBI9_UART_CLK>, <&gcc GSBI9_H_CLK>;
+			clock-names = "core", "iface";
+			status = "disabled";
+		};
+	};
+
+	/* --- Stage 2: BCM4334 Wi-Fi on SDCC4 (0x121c0000, PIO, WL_REG_ON=GPIO 79) --- */
+	sdcc4: mmc@121c0000 {
+		compatible = "arm,pl18x", "arm,primecell";
+		reg = <0x121c0000 0x2000>;
+		arm,primecell-periphid = <0x00051180>;
+		interrupts = <GIC_SPI 101 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&gcc SDC4_CLK>, <&gcc SDC4_H_CLK>;
+		clock-names = "mclk", "apb_pclk";
+		assigned-clocks = <&gcc SDC4_CLK>;
+		assigned-clock-rates = <24000000>;
+		resets = <&gcc SDC4_RESET>;
+		bus-width = <4>;
+		cap-sd-highspeed;
+		max-frequency = <48000000>;
+		non-removable;
+		cap-power-off-card;
+		keep-power-in-suspend;
+		vmmc-supply = <&vsdcc_fixed>;
+		mmc-pwrseq = <&wlan_pwrseq>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&sdc4_default_state>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "okay";
+
+		brcmf: wifi@1 {
+			compatible = "brcm,bcm4329-fmac";
+			reg = <1>;
+			interrupt-parent = <&tlmm>;
+			interrupts = <42 IRQ_TYPE_EDGE_FALLING>;
+			interrupt-names = "host-wake";
+		};
+	};
+};
+
+&tlmm {
+	sdc4_default_state: sdc4-default-state {
+		clk-pins {
+			pins = "gpio88";
+			function = "sdc4";
+			drive-strength = <8>;
+			bias-pull-down;
+		};
+		cmd-data-pins {
+			pins = "gpio83", "gpio84", "gpio85", "gpio86", "gpio87";
+			function = "sdc4";
+			drive-strength = <6>;
+			bias-pull-up;
+		};
+	};
+};
+
+/* --- Stage 1: PM8922 over SSBI (0x00500000) for rainier_tft 0x2B1 pet --- */
+&ssbi {
+	status = "okay";
+};
+
+/*
+ * Stage 2: Enable PM8922 IRQ controller + 5x7 physical keyboard ONLY.
+ * Keep MPPs, PMIC GPIOs, and XOADC disabled so Linux never reprograms
+ * BB10-inherited PM8922 rails or pin states.
+ */
+&pm8921 {
+	interrupts-extended = <&tlmm 104 IRQ_TYPE_LEVEL_LOW>;
+	status = "okay";
+};
+
+&pm8921_mpps {
+	status = "disabled";
+};
+
+&pm8921_gpio {
+	status = "disabled";
+};
+
+&pm8921_xoadc {
+	status = "disabled";
+};
+
+/* Mark inherited microSD fixed regulator always-on (L6=2.95 V, L7=2.95/1.80 V) */
+&vsdcc_fixed {
+	regulator-min-microvolt = <2950000>;
+	regulator-max-microvolt = <2950000>;
+	regulator-always-on;
+};
+
+/*
+ * Stage-2 Physical Keyboard: 5x7 matrix decoded directly from Q5
+ * /base/etc/system/config/keypad_bb35.conf (35 keys).
+ * Kept disabled for Stage-1 USB gadget bring-up; flip to "okay" in Stage 2.
+ */
+&pm8921_keypad {
+	linux,keymap = <
+		/* Row 0: H, U, J, N, Y, B, ENTER */
+		MATRIX_KEY(0, 0, KEY_H)
+		MATRIX_KEY(0, 1, KEY_U)
+		MATRIX_KEY(0, 2, KEY_J)
+		MATRIX_KEY(0, 3, KEY_N)
+		MATRIX_KEY(0, 4, KEY_Y)
+		MATRIX_KEY(0, 5, KEY_B)
+		MATRIX_KEY(0, 6, KEY_ENTER)
+		/* Row 1: L, O, K, M, I, '$'(KEY_DOLLAR/KEY_4), BACKSPACE */
+		MATRIX_KEY(1, 0, KEY_L)
+		MATRIX_KEY(1, 1, KEY_O)
+		MATRIX_KEY(1, 2, KEY_K)
+		MATRIX_KEY(1, 3, KEY_M)
+		MATRIX_KEY(1, 4, KEY_I)
+		MATRIX_KEY(1, 5, KEY_4)
+		MATRIX_KEY(1, 6, KEY_BACKSPACE)
+		/* Row 2: S, E, RSHIFT, Z, D, X, P */
+		MATRIX_KEY(2, 0, KEY_S)
+		MATRIX_KEY(2, 1, KEY_E)
+		MATRIX_KEY(2, 2, KEY_RIGHTSHIFT)
+		MATRIX_KEY(2, 3, KEY_Z)
+		MATRIX_KEY(2, 4, KEY_D)
+		MATRIX_KEY(2, 5, KEY_X)
+		MATRIX_KEY(2, 6, KEY_P)
+		/* Row 3: G, R, F, C, T, V, LSHIFT */
+		MATRIX_KEY(3, 0, KEY_G)
+		MATRIX_KEY(3, 1, KEY_R)
+		MATRIX_KEY(3, 2, KEY_F)
+		MATRIX_KEY(3, 3, KEY_C)
+		MATRIX_KEY(3, 4, KEY_T)
+		MATRIX_KEY(3, 5, KEY_V)
+		MATRIX_KEY(3, 6, KEY_LEFTSHIFT)
+		/* Row 4: W, Q, 0, SPACE, SYM(KEY_RIGHTALT), LEFTALT, A */
+		MATRIX_KEY(4, 0, KEY_W)
+		MATRIX_KEY(4, 1, KEY_Q)
+		MATRIX_KEY(4, 2, KEY_0)
+		MATRIX_KEY(4, 3, KEY_SPACE)
+		MATRIX_KEY(4, 4, KEY_RIGHTALT)
+		MATRIX_KEY(4, 5, KEY_LEFTALT)
+		MATRIX_KEY(4, 6, KEY_A)
+	>;
+	keypad,num-rows = <6>;
+	keypad,num-columns = <8>;
+	scan-delay = <32>;
+	row-hold = <91500>;
+	debounce = <15>;
+	status = "okay";
+};
+
+/* --- HARD SAFETY RULE #1: Internal eMMC (SDCC1) MUST remain disabled! --- */
+&sdcc1 {
+	status = "disabled";
+};
+
+/* --- Stage 1: External microSD (SDCC3, verified QNX idx=2, L6/L7) --- */
+&sdcc3 {
+	status = "okay";
+	bus-width = <4>;
+	max-frequency = <24000000>;
+	/delete-property/ cap-sd-highspeed;
+	non-removable;
+	resets = <&gcc SDC3_RESET>;
+	/* Pure PIO mode: all reads work cleanly; mounts ro,noload from initramfs */
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+	/* Inherited BB10 rails (L6=2.95 V, L7=1.80 V 0xc6) via vsdcc_fixed */
+};
+
+/* --- Stage 1: USB HS1 Gadget (NCM SSH at 172.16.42.1/24) --- */
+&usb1 {
+	status = "okay";
+	dr_mode = "peripheral";
+};
+
+&usb_hs1_phy {
+	v3p3-supply = <&vusb_3p3>;
+	v1p8-supply = <&vusb_1p8>;
+};
+
+/* --- Stage 2: Battery fuel gauge (MAX17047/50 at 0x36 on GSBI3 I2C) --- */
+&gsbi3 {
+	qcom,mode = <GSBI_PROT_I2C>;
+	status = "okay";
+};
+
+&gsbi3_i2c {
+	assigned-clocks = <&gcc GSBI3_QUP_CLK>;
+	assigned-clock-rates = <15060000>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	battery: fuel-gauge@36 {
+		compatible = "maxim,max17047";
+		reg = <0x36>;
+		maxim,rsns-microohm = <10000>;
+	};
+};

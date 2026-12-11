@@ -1,0 +1,45 @@
+# Rainier hand-off bring-up kernel, applied on top of Linux 7.3.8 qcom_defconfig.
+#
+# Mirrors bb2droid's q20_defconfig philosophy on an upstream multiplatform
+# kernel: the kernel is entered from a running BB10, so it must NOT program
+# the SoC. Upstream has no board-init C to patch (mach-msm is gone); the
+# equivalent is to decline to build the drivers that probe and reprogram the
+# clock tree, the rails, the IOMMU and CPU power. What stays is GIC, the
+# architected timer, a console and a RAM-backed root. The kernel inherits
+# whatever clocks and regulators BB10 left running.
+
+# --- SoC-init surface removed: nothing here reprograms the hardware ---
+# CONFIG_COMMON_CLK_QCOM is not set
+# CONFIG_MSM_GCC_8960 is not set
+# CONFIG_MSM_MMCC_8960 is not set
+# CONFIG_MSM_LCC_8960 is not set
+# CONFIG_MFD_QCOM_RPM is not set
+# CONFIG_QCOM_SMD_RPM is not set
+# CONFIG_REGULATOR_QCOM_RPM is not set
+# CONFIG_REGULATOR is not set
+# CONFIG_QCOM_IOMMU is not set
+# CONFIG_ARM_SMMU is not set
+# CONFIG_PINCTRL_MSM8960 is not set
+# CONFIG_QCOM_GSBI is not set
+# CONFIG_SERIAL_MSM is not set
+# CONFIG_POWER_RESET_MSM is not set
+# CONFIG_QCOM_SPM is not set
+# CONFIG_CPU_FREQ is not set
+# CONFIG_CPU_IDLE is not set
+
+# --- bare essentials kept for the emulated bring-up ---
+CONFIG_ARCH_QCOM=y
+CONFIG_ARCH_VIRT=y
+CONFIG_ARM_PSCI=y
+CONFIG_HIGHMEM=y
+CONFIG_SMP=y
+CONFIG_NR_CPUS=2
+CONFIG_SERIAL_AMBA_PL011=y
+CONFIG_SERIAL_AMBA_PL011_CONSOLE=y
+CONFIG_SERIAL_EARLYCON=y
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_GZIP=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+CONFIG_PROC_FS=y
+CONFIG_SYSFS=y

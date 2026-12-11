@@ -1,0 +1,122 @@
+<p align="center">
+  <img src="docs/assets/q5-rainier-hero.png" alt="BlackBerry Q5 running Rainier-Linux 7.3.8" width="320">
+</p>
+
+<h1 align="center">rainier-linux</h1>
+
+<p align="center">
+  <strong>Mainline Linux 7.3.8 + Debian 13 (<code>trixie</code>) on the BlackBerry Q5 (<code>SQR100-3</code> / Rainier)</strong><br>
+  100% RAM-only handoff from rooted BB10 — zero eMMC writes, dual-core SMP, 48 MHz Wi-Fi, 720×720 i3 desktop, and unlimited uptime.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Linux-7.3.8%20Mainline-22c55e?style=flat-square&logo=linux&logoColor=white" alt="Linux 7.3.8">
+  <img src="https://img.shields.io/badge/Distro-Debian%2013%20trixie%20(armhf)-d70a53?style=flat-square&logo=debian&logoColor=white" alt="Debian 13 trixie">
+  <img src="https://img.shields.io/badge/SoC-MSM8960%20Dual--Core%20Krait-0ea5e9?style=flat-square" alt="MSM8960 Dual-Core">
+  <img src="https://img.shields.io/badge/Boot-RAM--Only%20(eMMC%20Disabled)-f59e0b?style=flat-square" alt="RAM-Only">
+  <img src="https://img.shields.io/badge/License-MIT-64748b?style=flat-square" alt="MIT License">
+</p>
+
+---
+
+## Acknowledgements & Inspiration
+
+This project stands on the shoulders of giants. **Rainier-Linux would not exist without:**
+
+- **[`bb2droid`](https://github.com/meowingwhitey/bb2droid) by `meowingwhitey`** — The groundbreaking BlackBerry Classic (Q20 / MSM8960) research project that pioneered the BB10-to-Linux RAM-only handoff loader (`handoff-loader`), TrustZone watchdog state exporter (`tzwdt-state`), CPU1 park stub, preserved-memory diagnostics (`pmem-object`), and MDP4/DSI1 display takeover. We ported and adapted these mechanisms to **mainline Linux 7.3.8** on the **BlackBerry Q5 (`SQR100-3` / `R094 Rev 14`)**.
+- **The BlackBerry 10 rooting & preservation community** — For documenting BB10 `10.3.3.3216` root access, `pathtrust`, and QNX system-page forensics.
+- **Mainline Linux `arm` & `qcom` maintainers** — For keeping MSM8960 (`gcc-msm8960`, `pm8xxx`, `i2c-qup`, `ci_hdrc`, `mmci`, `brcmfmac`) alive in Linux 7.x.
+
+---
+
+## What Works Live Today
+
+Verified on a real **BlackBerry Q5 `SQR100-3` (`MSM8960_V3.2.1.1_F_R094_Rev:14`)** running BB10 `10.3.3.3216` (radio `10.3.3.3217`):
+
+| Subsystem | Status | Notes |
+| --- | :---: | --- |
+| **RAM-Only Handoff** | ✅ Verified | Boots straight from BB10 into Linux 7.3.8 in ~7 s; rebooting returns cleanly to stock BB10 |
+| **Dual-Core SMP (`CPU0` + `CPU1`)** | ✅ Verified | `nproc = 2` via `qcom,rainier-park-smp` (`rainier_smp.c` + `rainier_headsmp.S`) |
+| **Unlimited Uptime** | ✅ Verified | PM8922 TFT WDT disabled + TrustZone WDT petted every 240 s (`1h 22m+` soak verified) |
+| **720×720 60 Hz Display** | ✅ Verified | `rainier_fb` (MDP4 + DSI1 video mode) running X11 `fbdev` + `i3` + `i3status` + `rofi` |
+| **35-Key Physical Keyboard** | ✅ Verified | `pm8921_keypad` + full Q5 X11 keymap (`Esc`, `Tab`, `Ctrl`, Arrows, `PageUp`/`PageDown`, all symbols) |
+| **BCM4334 Wi-Fi (`wlan0`)** | ✅ Verified | `SDCC4` 48 MHz 4-bit SD High-Speed (~600 KB/s sustained, zero `MCI DATA ERR`) |
+| **USB NCM Ethernet + SSH** | ✅ Verified | `usb0` (`172.16.42.1/24`), instant host SSH & high-speed tunnel |
+| **64 GB External microSD** | ✅ Verified | `SDCC3` (`/dev/mmcblk0p2`), full persistent Debian 13 `trixie` (`armhf`) rootfs |
+| **ZeroTier & Sysadmin Stack** | ✅ Verified | `zerotier-one 1.16.2`, `tmux`, `htop`, `nmap`, `mtr`, `iperf3`, `scrot` screenshots (`Alt+p`) |
+| **Battery Fuel Gauge** | 🔧 Next (Boot #27) | `MAX17047/50` on `GSBI3 0x36` wired; RCG clock-wake fix queued in DTS |
+| **3 Side Buttons / Backlights / Touch** | 📋 Planned | Tracked in [`docs/todo.md`](docs/todo.md) |
+
+<p align="center">
+  <img src="docs/assets/q5-live-screenshot.png" alt="Live 720x720 fastfetch screenshot captured on BlackBerry Q5" width="460"><br>
+  <sub><em>Actual 720×720 PNG screenshot captured directly on the Q5 via <code>Alt + p</code> (<code>scrot</code>): <code>fastfetch</code> on Debian 13 <code>trixie</code>, mainline Linux 7.3.8, dual-core MSM8960, 1h 42m uptime.</em></sub>
+</p>
+
+---
+
+## How We Solved the Hard Bugs
+
+Bringing mainline Linux 7.3.8 up on a locked-bootloader BB10 handset without touching eMMC required solving several gnarly hardware & warm-handoff quirks:
+
+1. **The 41-Minute Freeze (Caught via `ramoops` Preserved Memory)**
+   Dual-core boots initially froze silently after 35–56 minutes while USB stayed `Up`. By dumping BB10's preserved memory (`0xbff57000`, `ramoops`), we caught `rcu_preempt` stalls with CPU 0 permanently livelocked at `default_idle_call+0x4c` (the instruction right after `cpsie i`).
+   **Root cause:** On a warm handoff from BB10, PM8922 arrives with BB10-enabled interrupts still unmasked. When an unclaimed PMIC sub-IRQ fired (`pmirq 207` and `pmirq 208` at 41 minutes), mainline `qcom-pm8xxx.c` returned `IRQ_HANDLED` without masking or clearing the hardware bit, pinning `TLMM GPIO 104` LOW forever.
+   **Fix:** [`0003-rainier-pm8xxx-mask-unclaimed-bb10-irqs.patch`](kernel/patches/0003-rainier-pm8xxx-mask-unclaimed-bb10-irqs.patch) masks, clears, and logs any unclaimed `pmirq` on first trigger — immediately verified across a 1h 22m+ dual-core soak.
+
+2. **30× Faster Wi-Fi (`SDCC4` 48 MHz High-Speed)**
+   `brcmfmac` initially crawled at ~20 KB/s and locked up with `MCI DATA ERR 0x200` / `0x8`. Switching `sdcc4` to 48 MHz initially failed with `-EBUSY` (`sdc4_clk status stuck at 'off'`) because BB10 left the RCG gated at 48 MHz, causing `gcc-msm8960` to skip `clk_rcg_configure()`.
+   **Fix:** Setting `assigned-clock-rates = <24000000>` wakes the RCG out of BB10's gated state, then `cap-sd-highspeed` + `max-frequency = <48000000>` + `8 mA / 6 mA` TLMM drive strength + `brcmfmac.roamoff=1` jumped throughput to **~600 KB/s** with zero SDIO errors.
+
+3. **Dual-Core SMP Without TrustZone Warm-Boot**
+   Because BlackBerry's signed TrustZone blocks standard MSM8960 SCM CPU1 bring-up, `handoff-loader` parks CPU1 in a tiny `WFE` stub inside preserved memory (`0xbff7b000`). Our mainline `qcom,rainier-park-smp` driver ([`rainier_smp.c`](kernel/rainier_smp.c) + [`rainier_headsmp.S`](kernel/rainier_headsmp.S)) drains stale QNX PPIs/SGIs and releases CPU1 cleanly into Linux in ~6 ms.
+
+4. **Unlimited Uptime Past BB10's Two Watchdogs**
+   BB10 arms both a 53 s PM8922 TFT watchdog (`SSBI 0x2B1`) and a 480 s cryptographic TrustZone watchdog (`bide-msm8x60`). [`rainier_tft.c`](kernel/rainier_tft.c) cleanly disables the TFT WDT (`rainier.tft=off`), while [`rainier_tzwdt.c`](kernel/rainier_tzwdt.c) inherits `bide`'s rolling SHA-256 counter block (`Q20Z`) and pets TrustZone on CPU0 every 240 s.
+
+5. **35-Key Physical Keyboard Ergonomics**
+   Mainline `pmic8xxx-keypad` had to preserve BB10's inherited `KEYP_CTRL`/`KEYP_SCAN` registers so keys don't stick, and we fixed a physical `KEY_LEFTSHIFT`/`KEY_RIGHTSHIFT` swap in [`qcom-msm8960-blackberry-rainier.dts`](kernel/qcom-msm8960-blackberry-rainier.dts). Our X11 `/root/.Xmodmap` + `i3` config turns the 35-key board into a real sysadmin terminal (`Right aA` = `Ctrl`, `SYM + Backspace` = `Esc`, `SYM + Space` = `Tab`, `Alt + u/d` = Up/Down, `Alt + t/g` = PageUp/PageDown, `Alt + s` = cheat sheet, `Alt + p` = screenshot).
+
+---
+
+## Safety First (Read Before Touching Hardware)
+
+> [!CAUTION]
+> **Rainier-Linux is strictly RAM-only.** Internal eMMC (`&sdcc1`) is hard-disabled in the Device Tree so Linux can **never** corrupt your BB10 installation.
+> - **Never** re-enable `&sdcc1` or write to `/dev/emmc/uda0`, `/dev/emmc/user0`, `/dev/emmc/os*`, or `/dev/hd0..hd7`.
+> - **Never** flash or boot BlackBerry Passport (`MSM8974`) kernels or PMIC code on the Q5 (`MSM8960`).
+> - **Never** probe raw `0x0200A000` (AP WDT lives at `0x0208A000`) or dump the full PM8922 regmap.
+
+---
+
+## Documentation & Guides
+
+- **[`docs/BUILD.md`](docs/BUILD.md)** — How to build the mainline Linux 7.3.8 kernel, DTB, `rainier-boot.bundle`, and Debian 13 `trixie` microSD rootfs (Ubuntu / WSL).
+- **[`docs/STAGING.md`](docs/STAGING.md)** — Step-by-step BB10 staging, `pathtrust`, `pmem-object`, `tzwdt-state`, and live handoff launch sequence, plus `ramoops` crash forensics.
+- **[`docs/BRINGUP-STORY.md`](docs/BRINGUP-STORY.md)** — Detailed chronological log of Boots #1 → #26 and every hardware/driver fix along the way.
+- **[`docs/hardware.md`](docs/hardware.md)** & **[`docs/memory-map.md`](docs/memory-map.md)** — Verified `SQR100-3` / `R094 Rev 14` hardware manifest and QNX sysram carve-outs.
+- **[`docs/todo.md`](docs/todo.md)** — Active hardware & feature roadmap (Battery gauge, 3 side buttons, backlights, power-button sleep/wake, touchscreen gestures, Bluetooth A2DP).
+- **[`AGENTS.md`](AGENTS.md)** — Engineering constraints, safety rules, and conventions for human and AI contributors.
+
+---
+
+## Repository Layout
+
+```text
+rainier-linux/
+├── README.md                  Overview, hardware status, and highlights
+├── AGENTS.md                  Hard safety rules & contributor/AI guidelines
+├── LICENSE                    MIT License
+├── kernel/                    Mainline Linux 7.3.8 DTS, drivers (SMP, TZ/TFT WDT, FB), patches & config
+├── scripts/                   Kernel build, Debian rootfs builder, BB10 tool build & bundle packer
+├── docs/                      Build/staging guides, bring-up story, hardware manifest, memory map & roadmap
+│   └── assets/                Hero image & live 720×720 Q5 screenshots
+├── tools/                     Read-only host USB probe & offline firmware inventory utilities
+├── boot/ & rootfs/            QEMU smoke-test & Buildroot baselines
+└── research/                  BlackBerry, QNX, Qualcomm & Linux reference notes
+```
+
+---
+
+## License
+
+Project scripts, documentation, and original glue code are licensed under the **MIT License** ([`LICENSE`](LICENSE)). Linux kernel drivers and patches follow **GPL-2.0-only** (`SPDX-License-Identifier: GPL-2.0-only`), and upstream `bb2droid` components retain their respective licenses.

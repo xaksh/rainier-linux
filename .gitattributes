@@ -1,0 +1,7 @@
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.env text eol=lf
+*.lock text eol=lf
+Makefile text eol=lf
+*_defconfig text eol=lf

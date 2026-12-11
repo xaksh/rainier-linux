@@ -1,0 +1,20 @@
+{
+  "collected_at_utc": "2026-12-08T13:35:05+00:00",
+  "transport": "USB CDC NCM",
+  "request": "GET /cgi-bin/discovery.cgi",
+  "http_status": 200,
+  "device_characteristics": {
+    "ModelName": "SQR100-3",
+    "BoardConfig": "factory_sfi",
+    "SystemMachine": "MSM8960_V3.2.1.1_F_R094_Rev:14",
+    "SystemVersion": "2018/02/21-10:54:19EST",
+    "SystemRelease": "8.0.0",
+    "BootromVersion": "",
+    "OsType": "BlackBerry 10",
+    "PlatformVersion": "10.3.3.3216",
+    "FlashSize": "6341771264",
+    "ScreenWidth": "720",
+    "ScreenHeight": "720",
+    "DeveloperModeEnabled": "0"
+  }
+}

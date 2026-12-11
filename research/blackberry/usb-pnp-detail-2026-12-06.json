@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "source": "Windows present PnP entries",
+  "captured_utc": "2026-12-06T14:59:35Z",
+  "entries": [
+    {
+      "vendor": "0fca",
+      "product": "8017",
+      "interface": "02",
+      "class": "Net",
+      "status": "OK",
+      "problem_code": 0,
+      "usb_revision": "0240",
+      "compatible_ids": [
+        "USB\\Class_02&SubClass_0d&Prot_00",
+        "USB\\Class_02&SubClass_0d",
+        "USB\\Class_02"
+      ],
+      "driver_service": "UsbNcm",
+      "driver_inf": "usbncm.inf"
+    },
+    {
+      "vendor": "0fca",
+      "product": "8017",
+      "interface": "04",
+      "class": null,
+      "status": "Error",
+      "problem_code": 28,
+      "usb_revision": "0240",
+      "compatible_ids": [
+        "USB\\Class_ff&SubClass_01&Prot_ff",
+        "USB\\Class_ff&SubClass_01",
+        "USB\\Class_ff"
+      ],
+      "driver_service": null,
+      "driver_inf": null
+    },
+    {
+      "vendor": "0fca",
+      "product": "8017",
+      "interface": "00",
+      "class": "Net",
+      "status": "OK",
+      "problem_code": 0,
+      "usb_revision": "0240",
+      "compatible_ids": [
+        "USB\\Class_02&SubClass_0d&Prot_00",
+        "USB\\Class_02&SubClass_0d",
+        "USB\\Class_02"
+      ],
+      "driver_service": "UsbNcm",
+      "driver_inf": "usbncm.inf"
+    },
+    {
+      "vendor": "0fca",
+      "product": "8017",
+      "interface": null,
+      "class": "USB",
+      "status": "OK",
+      "problem_code": 0,
+      "usb_revision": "0240",
+      "compatible_ids": [
+        "USB\\COMPOSITE"
+      ],
+      "driver_service": "usbccgp",
+      "driver_inf": "usb.inf"
+    }
+  ]
+}

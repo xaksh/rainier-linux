@@ -1,0 +1,116 @@
+# Staging & Launching Linux on the BlackBerry Q5
+
+This guide walks through launching `rainier-boot.bundle` from a **rooted BlackBerry Q5 (`SQR100-3`, BB10 `10.3.3.3216`)** over USB SSH — **100% in RAM, zero eMMC writes**.
+
+---
+
+## 1. Prerequisites on the Handset
+
+- Rooted BB10 `10.3.3.3216` (radio `10.3.3.3217`) with SSH accessible over USB (`169.254.0.1`, e.g. SSH alias `bbq5`).
+- External microSD card inserted with Debian 13 `trixie` (`armhf`) on partition 2 (`/dev/mmcblk0p2`).
+- Screen unlocked / awake.
+
+---
+
+## 2. Stage Binaries on BB10 (`/tmp/rainier-diag`)
+
+> [!IMPORTANT]
+> **CRITICAL BB10 `pathtrust` Rule:** Always run `/proc/boot/pathtrust "!/tmp/rainier-diag/<binary>"` **BEFORE** executing a newly uploaded binary. If you execute it before running `pathtrust`, QNX caches `Operation not permitted` for that path until copied to a brand-new filename.
+
+```bash
+ssh bbq5 "mkdir -p /tmp/rainier-diag"
+scp artifacts/rainier-sysadmin/bb10/{pmem-object,tzwdt-state,handoff-loader,rainier-boot.bundle} \
+    bbq5:/tmp/rainier-diag/
+
+ssh bbq5 "chmod +x /tmp/rainier-diag/pmem-object /tmp/rainier-diag/tzwdt-state /tmp/rainier-diag/handoff-loader && \
+  /proc/boot/pathtrust '!/tmp/rainier-diag/pmem-object' && \
+  /proc/boot/pathtrust '!/tmp/rainier-diag/tzwdt-state' && \
+  /proc/boot/pathtrust '!/tmp/rainier-diag/handoff-loader'"
+```
+
+---
+
+## 3. Reserve Preserved Memory & Export TrustZone Watchdog State
+
+1. **Reserve `bb2droid_trace` (`0xbfefb000`, 512 KiB) and `bb2droid_park` (`0xbff7b000`, 4 KiB):**
+   ```bash
+   ssh bbq5 "/tmp/rainier-diag/pmem-object reserve bb2droid_trace 80000 && \
+             /tmp/rainier-diag/pmem-object reserve bb2droid_park 1000"
+   ```
+2. **Export `bide-msm8x60`'s TrustZone watchdog state:**
+   ```bash
+   ssh bbq5 "/tmp/rainier-diag/tzwdt-state export /tmp/rainier-diag/tzwdt.state"
+   ```
+   Verify the output ends with **`TZWDT RESULT rc=0 EXPORTED token=MATCH`** and **`left_s > 60`**. (If `left_s < 60`, wait ~60 s for `bide`'s next stock pet and re-run `tzwdt-state export`.)
+
+---
+
+## 4. Launch Linux (RAM-Only Handoff)
+
+Wake the display via BB10's PPS navigator control and spin up the microSD rail (`SDCC3`) immediately before `handoff-loader`:
+
+```bash
+ssh bbq5 'printf "msg::wakeupDevice\nid::rainier\n" >> /pps/system/navigator/control 2>/dev/null; \
+  sleep 1; \
+  (dd if=/dev/emmc/sd0 of=/dev/null bs=65536 count=4096 >/dev/null 2>&1 &) && \
+  sleep 1 && \
+  /tmp/rainier-diag/handoff-loader handoff \
+    --min-left-s 60 \
+    --blob /tmp/rainier-diag/rainier-boot.bundle \
+    --pmem-base 0xbfefb000 \
+    --park-base 0xbff7b000 \
+    --tzwdt-state /tmp/rainier-diag/tzwdt.state'
+```
+
+Your SSH session will disconnect cleanly (`Connection reset`) as CPU0 jumps to Linux.
+
+---
+
+## 5. Connect to Live Linux (~7 seconds later)
+
+1. A new **USB NCM Ethernet** adapter appears on the host (`172.16.42.1/24`):
+   ```bash
+   ssh root@172.16.42.1
+   ```
+2. Verify dual-core SMP, TrustZone watchdog petting, and Wi-Fi:
+   ```bash
+   uname -a
+   nproc                                                # -> 2
+   cat /sys/devices/platform/rainier-tz-wdt/stats       # -> state=petting ok=1+
+   /usr/local/bin/wifi-up                               # brings up wlan0 (48 MHz)
+   /usr/local/bin/start-desktop                         # launches 720x720 X11 + i3
+   ```
+
+---
+
+## 6. Post-Mortem Debugging via `ramoops` (If a Kernel Ever Freezes)
+
+Because `ramoops@bff3b000` lives inside BB10's `/preservedmem`, the entire Linux `dmesg` console buffer survives a hard reboot (hold Power ~10 s) back into BB10!
+
+Before launching another handoff, upload `pmem-object` and dump the previous Linux console log from `0xbff57000`:
+
+```bash
+ssh bbq5 "/tmp/rainier-diag/pmem-object read pa:bff57000:6000 4800 1000"
+```
+
+This is exactly how we caught the 41-minute `rcu_preempt` stall / PM8922 unclaimed-IRQ storm (`pmirq 207`/`208`).
+
+---
+
+## 7. Q5 X11 + i3 Keyboard Cheat Sheet
+
+| Shortcut | Action |
+| --- | --- |
+| **`Right aA` + key** | **`Ctrl` + key** (e.g. `Right aA + c` = `Ctrl+C`, `Right aA + d` = `Ctrl+D`) |
+| **`Left aA` + key** | **`Shift` + key** |
+| **`SYM` + `Backspace`** | **`Escape`** |
+| **`SYM` + `Space`** | **`Tab`** |
+| **`SYM` + `W/E/R/S/D/F/Z/X/C`** | Numbers **`1`–`9`** (`0` has its own key) |
+| **`Alt + Enter`** | Open terminal (`xfce4-terminal`, UTF-8) |
+| **`Alt + Space`** | App launcher (`rofi`) |
+| **`Alt + u` / `Alt + d`** | **Up / Down** arrow |
+| **`Alt + t` / `Alt + g`** | **Page Up / Page Down** (TUIs; add `Left aA` for terminal scrollback) |
+| **`SYM + Left aA + h/j/k/l`** | Left / Down / Up / Right arrows |
+| **`Alt + p`** | Take 720×720 PNG screenshot → `/root/Pictures/q5-*.png` |
+| **`Alt + s`** | Show on-screen Q5 shortcut cheat sheet (`q5-help`) |
+| **`Alt + q`** | Close active window |

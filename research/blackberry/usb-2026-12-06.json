@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "captured_utc": "2026-12-06T14:24:47Z",
+  "source": "Windows present PnP entries",
+  "entries": [
+    {"vendor":"0fca","product":"8017","interface":"02","class":"Net","status":"OK","problem_code":0},
+    {"vendor":"0fca","product":"8017","interface":"04","class":null,"status":"Error","problem_code":28},
+    {"vendor":"0fca","product":"8017","interface":"00","class":"Net","status":"OK","problem_code":0},
+    {"vendor":"0fca","product":"8017","interface":null,"class":"USB","status":"OK","problem_code":0}
+  ]
+}

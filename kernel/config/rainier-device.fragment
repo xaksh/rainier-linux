@@ -1,0 +1,82 @@
+# Rainier FIRST-BOOT device kernel, applied on top of Linux 7.3.8 qcom_defconfig.
+#
+# This is the handoff kernel (rainier-handoff.fragment, inherit-state: it does
+# NOT reprogram the SoC) plus the two things a real hand-off from BB10 needs
+# that the pure QEMU handoff kernel does not:
+#
+#   1. An appended device tree.  The bb2droid-style launcher enters a raw
+#      zImage with r0=0, machine-id in r1 and an ATAG pointer in r2 (no DTB
+#      loader).  CONFIG_ARM_APPENDED_DTB lets the self-decompressor find the
+#      R094 DTB concatenated onto the zImage, and CONFIG_ARM_ATAG_DTB_COMPAT
+#      folds the launcher's ATAG memory + command line into that DTB's
+#      /memory and /chosen nodes before start_kernel.
+#
+#   2. A console that works on INHERITED clocks.  We still decline to build
+#      COMMON_CLK_QCOM, so the full msm_serial port cannot clk_get and will
+#      not bind -- that is fine.  CONFIG_SERIAL_MSM is built only so the
+#      msm_serial_dm *earlycon* is linked in; its setup path (see
+#      msm_serial_early_console_setup_dm) touches no clock, it just resets the
+#      UARTDM FIFO and writes MMIO on the already-running GSBI9 UART that BB10
+#      left clocked at 7.3728 MHz.  earlycon is selected via /chosen in the
+#      first-boot device tree (qcom-msm8960-rainier-r094-boot.dts).
+
+# --- inherit-state: nothing here reprograms the hardware (as rainier-handoff) ---
+# CONFIG_COMMON_CLK_QCOM is not set
+# CONFIG_MSM_GCC_8960 is not set
+# CONFIG_MSM_MMCC_8960 is not set
+# CONFIG_MSM_LCC_8960 is not set
+# CONFIG_MFD_QCOM_RPM is not set
+# CONFIG_QCOM_SMD_RPM is not set
+# CONFIG_REGULATOR_QCOM_RPM is not set
+# CONFIG_REGULATOR is not set
+# CONFIG_QCOM_IOMMU is not set
+# CONFIG_ARM_SMMU is not set
+# CONFIG_PINCTRL_MSM8960 is not set
+# CONFIG_QCOM_GSBI is not set
+# CONFIG_POWER_RESET_MSM is not set
+# CONFIG_QCOM_SPM is not set
+# CONFIG_CPU_FREQ is not set
+# CONFIG_CPU_IDLE is not set
+
+# --- bare essentials kept for bring-up ---
+CONFIG_ARCH_QCOM=y
+CONFIG_ARCH_VIRT=y
+CONFIG_ARM_PSCI=y
+CONFIG_HIGHMEM=y
+CONFIG_SMP=y
+CONFIG_NR_CPUS=2
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_GZIP=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+CONFIG_PROC_FS=y
+CONFIG_SYSFS=y
+
+# --- watchdog takeover: disable the AP (kpss) watchdog early (no clock dep) ---
+CONFIG_RAINIER_WDT_TAKEOVER=y
+
+# --- persistent RAM console (ramoops/pstore): capture the boot without serial ---
+# Console + dmesg are written to a fixed RAM region (the "ramoops" reserved-memory
+# node in the first-boot DTB). That region survives a WARM reset (watchdog bite,
+# panic=reset, reboot), so after the phone resets back to BB10 the whole Linux boot
+# log is still in RAM and can be read out -- no UART cable needed. This is how
+# bb2droid captures its boot. It does NOT survive a cold battery-pull (DRAM loses
+# state without power). See docs/rainier-ramconsole.md.
+CONFIG_PSTORE=y
+CONFIG_PSTORE_CONSOLE=y
+CONFIG_PSTORE_PMSG=y
+CONFIG_PSTORE_RAM=y
+
+# --- boot bridge: appended DTB + ATAG compatibility shim ---
+CONFIG_USE_OF=y
+CONFIG_ARM_APPENDED_DTB=y
+CONFIG_ARM_ATAG_DTB_COMPAT=y
+CONFIG_ARM_ATAG_DTB_COMPAT_CMDLINE_FROM_BOOTLOADER=y
+
+# --- first-boot console on inherited clocks (earlycon only) ---
+CONFIG_SERIAL_EARLYCON=y
+CONFIG_SERIAL_MSM=y
+# CONFIG_SERIAL_MSM_CONSOLE is not set
+# PL011 kept so the same kernel still boots the QEMU appended-DTB mechanism test.
+CONFIG_SERIAL_AMBA_PL011=y
+CONFIG_SERIAL_AMBA_PL011_CONSOLE=y

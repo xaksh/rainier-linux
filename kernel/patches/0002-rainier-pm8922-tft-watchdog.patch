@@ -1,0 +1,194 @@
+diff --git a/arch/arm/mach-qcom/Kconfig b/arch/arm/mach-qcom/Kconfig
+index c2d0c2b..8a41e92 100644
+--- a/arch/arm/mach-qcom/Kconfig
++++ b/arch/arm/mach-qcom/Kconfig
+@@ -30,4 +30,13 @@ config RAINIER_WDT_TAKEOVER
+ 	  Harmless on hardware without a qcom,kpss-wdt watchdog node (it does
+ 	  nothing). Say N for any normal build.
+ 
++config RAINIER_TFT_WDT
++	bool "Rainier (BlackBerry Q5) PM8922 TFT watchdog pet over SSBI"
++	depends on MFD_PM8XXX
++	help
++	  Pets the PM8922 TFT (thermal) watchdog at SSBI register 0x2B1 every
++	  20 seconds pinned to CPU 0 so a hand-off boot from BB10 survives past
++	  the 53-54 s PMIC watchdog expiry into the 8-10 min TrustZone runway.
++	  Writes are strictly refused unless PMIC model 0x0E8 == 0x0A (PM8922).
++
+ endif
+diff --git a/arch/arm/mach-qcom/Makefile b/arch/arm/mach-qcom/Makefile
+index 0e0cdc4..3d71a0b 100644
+--- a/arch/arm/mach-qcom/Makefile
++++ b/arch/arm/mach-qcom/Makefile
+@@ -1,3 +1,4 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_SMP)	+= platsmp.o
+ obj-$(CONFIG_RAINIER_WDT_TAKEOVER)	+= rainier_wdt.o
++obj-$(CONFIG_RAINIER_TFT_WDT)		+= rainier_tft.o
+diff --git a/arch/arm/mach-qcom/rainier_tft.c b/arch/arm/mach-qcom/rainier_tft.c
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/arch/arm/mach-qcom/rainier_tft.c
+@@ -0,0 +1,161 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Rainier (BlackBerry Q5 / R094) PM8922 TFT ("thermal") watchdog pet over SSBI.
++ *
++ * BB10 runs the PM8922 TFT watchdog at SSBI register 0x2B1 = 0xC6:
++ *   bit 7     enable
++ *   bit 6     mode (BB10: 1)
++ *   bit 4     force (never written)
++ *   bits 3:2  delay (BB10: 1)
++ *   bits 1:0  pet (BB10: 2; writing bits 1:0 = 2 is the kick)
++ *
++ * Unkicked, the PM8922 resets the phone 53-54 s after hand-off (reason 0x565).
++ * This driver binds to the mainline qcom,ssbi controller at 0x00500000, verifies
++ * PMIC model 0x0E8 == 0x0A (PM8922), and pets 0x2B1 every 20 s pinned to CPU 0.
++ *
++ * Command-line options:
++ *   rainier.tft=pet    (default) kick immediately and every 20 s
++ *   rainier.tft=leave  read and log 0x002/0x0E8/0x2B1 only, write nothing
++ *   rainier.tft=off    clear enable bit 7 on 0x2B1
++ */
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/of.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++#include <linux/ssbi.h>
++#include <linux/string.h>
++#include <linux/workqueue.h>
++
++#define RAINIER_PM_REG_REV	0x002
++#define RAINIER_PM_REG_MODEL	0x0E8
++#define RAINIER_PM_MODEL_PM8922	0x0A
++#define RAINIER_PM_REG_L6	0x0B8
++#define RAINIER_PM_REG_L7	0x0BA
++#define RAINIER_PM_REG_TFT	0x2B1
++
++#define RAINIER_TFT_ENABLE	0x80
++#define RAINIER_TFT_PET_MASK	0x03
++#define RAINIER_TFT_PET_VAL	0x02
++#define RAINIER_TFT_PERIOD_S	20
++
++enum { RTFT_PET, RTFT_LEAVE, RTFT_OFF };
++
++static int rainier_tft_mode = RTFT_PET;
++static struct device *rainier_ssbi_dev;
++static struct delayed_work rainier_tft_work;
++static unsigned int rainier_tft_kicks;
++static unsigned int rainier_tft_errs;
++
++static int __init rainier_tft_setup(char *s)
++{
++	if (!strcmp(s, "leave"))
++		rainier_tft_mode = RTFT_LEAVE;
++	else if (!strcmp(s, "off"))
++		rainier_tft_mode = RTFT_OFF;
++	else
++		rainier_tft_mode = RTFT_PET;
++	return 1;
++}
++__setup("rainier.tft=", rainier_tft_setup);
++
++static int rainier_tft_kick_once(void)
++{
++	u8 val = 0;
++	int ret;
++
++	ret = ssbi_read(rainier_ssbi_dev, RAINIER_PM_REG_TFT, &val, 1);
++	if (ret)
++		return ret;
++
++	val = (val & ~RAINIER_TFT_PET_MASK) | RAINIER_TFT_PET_VAL;
++	return ssbi_write(rainier_ssbi_dev, RAINIER_PM_REG_TFT, &val, 1);
++}
++
++static void rainier_tft_work_fn(struct work_struct *work)
++{
++	int ret = rainier_tft_kick_once();
++
++	if (ret) {
++		rainier_tft_errs++;
++		pr_warn_ratelimited("rainier-tft: 0x2B1 pet failed (%d, errs=%u)\n",
++				    ret, rainier_tft_errs);
++	} else {
++		rainier_tft_kicks++;
++	}
++
++	queue_delayed_work_on(0, system_wq, &rainier_tft_work,
++			      RAINIER_TFT_PERIOD_S * HZ);
++}
++
++static int __init rainier_tft_init(void)
++{
++	struct device_node *np;
++	struct platform_device *pdev;
++	u8 rev = 0, model = 0, tft = 0, l6 = 0, l7 = 0;
++	int ret;
++
++	np = of_find_compatible_node(NULL, NULL, "qcom,ssbi");
++	if (!np) {
++		pr_info("rainier-tft: no qcom,ssbi node in DT; skipping\n");
++		return 0;
++	}
++
++	pdev = of_find_device_by_node(np);
++	of_node_put(np);
++	if (!pdev || !dev_get_drvdata(&pdev->dev)) {
++		pr_warn("rainier-tft: qcom,ssbi device not bound yet\n");
++		return 0;
++	}
++	rainier_ssbi_dev = &pdev->dev;
++
++	ret = ssbi_read(rainier_ssbi_dev, RAINIER_PM_REG_REV, &rev, 1);
++	if (!ret)
++		ret = ssbi_read(rainier_ssbi_dev, RAINIER_PM_REG_MODEL, &model, 1);
++	if (!ret)
++		ret = ssbi_read(rainier_ssbi_dev, RAINIER_PM_REG_TFT, &tft, 1);
++	if (ret) {
++		pr_err("rainier-tft: SSBI read failed (%d)\n", ret);
++		return 0;
++	}
++
++	ssbi_read(rainier_ssbi_dev, RAINIER_PM_REG_L6, &l6, 1);
++	ssbi_read(rainier_ssbi_dev, RAINIER_PM_REG_L7, &l7, 1);
++	pr_info("rainier-tft: PMIC rev=0x%02x model=0x%02x 0x2B1=0x%02x (SD L6=0x%02x L7=0x%02x)\n",
++		rev, model, tft, l6, l7);
++
++	if (model != RAINIER_PM_MODEL_PM8922) {
++		pr_err("rainier-tft: refusing writes (model 0x%02x != PM8922 0x0A)\n",
++		       model);
++		return 0;
++	}
++
++	if (rainier_tft_mode == RTFT_LEAVE) {
++		pr_info("rainier-tft: mode=leave; no PMIC writes\n");
++		return 0;
++	}
++
++	if (rainier_tft_mode == RTFT_OFF) {
++		u8 off = tft & ~RAINIER_TFT_ENABLE;
++
++		ret = ssbi_write(rainier_ssbi_dev, RAINIER_PM_REG_TFT, &off, 1);
++		pr_info("rainier-tft: mode=off wrote 0x%02x to 0x2B1 (ret=%d)\n",
++			off, ret);
++		return 0;
++	}
++
++	INIT_DELAYED_WORK(&rainier_tft_work, rainier_tft_work_fn);
++	ret = rainier_tft_kick_once();
++	if (ret) {
++		rainier_tft_errs++;
++		pr_err("rainier-tft: initial 0x2B1 pet failed (%d)\n", ret);
++	} else {
++		rainier_tft_kicks++;
++		pr_info("rainier-tft: initial 0x2B1 pet OK; polling every %u s on CPU0\n",
++			RAINIER_TFT_PERIOD_S);
++	}
++	queue_delayed_work_on(0, system_wq, &rainier_tft_work,
++			      RAINIER_TFT_PERIOD_S * HZ);
++	return 0;
++}
++late_initcall(rainier_tft_init);

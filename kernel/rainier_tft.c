@@ -206,7 +206,7 @@ static const u8 rainier_kbl_full[RAINIER_KBL_BANKS] = { 0xB0, 0x90, 0xB0, 0xB0 }
 static int rainier_kbl_update_status(struct backlight_device *bd)
 {
 	int level = backlight_is_blank(bd) ? 0 : bd->props.brightness;
-	u8 orig_sel = 0, sel, byp = 0, pwm;
+	u8 orig_sel = 0, sel, byp = 0, pwm, val;
 	int b, ret;
 
 	if (!rainier_ssbi_dev)
@@ -215,6 +215,20 @@ static int rainier_kbl_update_status(struct backlight_device *bd)
 		level = 0;
 	if (level > 255)
 		level = 255;
+
+	/*
+	 * If BB10 had the keyboard backlight off at handoff (278=00, 27c=30,
+	 * 27e=04), restore the verified Q5 4-bank enable state before writing
+	 * PWM duty cycles; disable cleanly when level == 0.
+	 */
+	if (level > 0) {
+		val = 0x84;
+		ssbi_write(rainier_ssbi_dev, RAINIER_KBL_MODULE, &val, 1);
+		val = 0x31;
+		ssbi_write(rainier_ssbi_dev, RAINIER_KBL_SCAN, &val, 1);
+		val = 0x0f;
+		ssbi_write(rainier_ssbi_dev, RAINIER_KBL_CURRENT, &val, 1);
+	}
 
 	ret = ssbi_read(rainier_ssbi_dev, RAINIER_KBL_SELECT, &orig_sel, 1);
 	if (ret)
@@ -243,6 +257,14 @@ static int rainier_kbl_update_status(struct backlight_device *bd)
 	}
 
 	ssbi_write(rainier_ssbi_dev, RAINIER_KBL_SELECT, &orig_sel, 1);
+
+	if (level == 0) {
+		val = 0x00;
+		ssbi_write(rainier_ssbi_dev, RAINIER_KBL_CURRENT, &val, 1);
+		val = 0x04;
+		ssbi_write(rainier_ssbi_dev, RAINIER_KBL_MODULE, &val, 1);
+	}
+
 	return ret;
 }
 

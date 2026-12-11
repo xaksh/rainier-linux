@@ -45,7 +45,7 @@
 		 *   - root=/dev/mmcblk0p2 rootwait: direct microSD rootfs (no initramfs LABEL dependency)
 		 *   - rainier.tft=pet: pet PM8922 0x2B1 every 20 s for full 8-10 min TZ runway
 		 */
-		bootargs = "rainier_smp=boot cpuidle.off=1 clk_ignore_unused pd_ignore_unused root=/dev/mmcblk0p2 rootwait rw rainier.tft=off q20_park=0xbff7b000 q20_fb=video console=tty0 brcmfmac.roamoff=1";
+		bootargs = "rainier_smp=boot clk_ignore_unused pd_ignore_unused root=/dev/mmcblk0p2 rootwait rw rainier.tft=off q20_park=0xbff7b000 q20_fb=video console=tty0 brcmfmac.roamoff=1";
 	};
 
 	/* Release CPU1 from handoff-loader's park stub (no TZ/SAW/ACC writes) */
@@ -173,6 +173,41 @@
 };
 
 &soc {
+	/* --- Stage 2: BCM4334 Bluetooth 4-wire UART on GSBI6 (0x16540000, SPI 156) --- */
+	/* Temporarily disabled while diagnosing Boot #28 IRQ trap at vector 0x1c */
+	gsbi6: gsbi@16500000 {
+		compatible = "qcom,gsbi-v1.0.0";
+		reg = <0x16500000 0x100>;
+		ranges;
+		cell-index = <6>;
+		clocks = <&gcc GSBI6_H_CLK>;
+		clock-names = "iface";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		syscon-tcsr = <&tcsr>;
+		qcom,mode = <GSBI_PROT_UART_W_FC>;
+		status = "disabled";
+
+		gsbi6_serial: serial@16540000 {
+			compatible = "qcom,msm-uartdm-v1.3", "qcom,msm-uartdm";
+			reg = <0x16540000 0x1000>, <0x16500000 0x1000>;
+			interrupts = <GIC_SPI 156 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&gcc GSBI6_UART_CLK>, <&gcc GSBI6_H_CLK>;
+			clock-names = "core", "iface";
+			pinctrl-names = "default";
+			pinctrl-0 = <&gsbi6_uart_default_state>;
+			status = "okay";
+
+			bluetooth {
+				compatible = "brcm,bcm4334-bt";
+				shutdown-gpios = <&tlmm 80 GPIO_ACTIVE_HIGH>;
+				device-wakeup-gpios = <&tlmm 38 GPIO_ACTIVE_HIGH>;
+				host-wakeup-gpios = <&tlmm 15 GPIO_ACTIVE_HIGH>;
+				max-speed = <3000000>;
+			};
+		};
+	};
+
 	gsbi9: gsbi@1a100000 {
 		compatible = "qcom,gsbi-v1.0.0";
 		reg = <0x1a100000 0x100>;
@@ -297,6 +332,13 @@
 			bias-pull-up;
 		};
 	};
+
+	gsbi6_uart_default_state: gsbi6-uart-default-state {
+		pins = "gpio26", "gpio27", "gpio28", "gpio29";
+		function = "gsbi6";
+		drive-strength = <2>;
+		bias-disable;
+	};
 };
 
 /* --- Stage 1: PM8922 over SSBI (0x00500000) for rainier_tft 0x2B1 pet --- */
@@ -320,9 +362,14 @@
 
 /*
  * PM8922 GPIOs (pinctrl-ssbi-gpio.c is read-only at probe; only requested
- * side-button GPIOs 15/16/36 are touched by gpio-keys).
+ * side-button GPIOs 16/17/37 are touched by gpio-keys).
  */
 &pm8921_gpio {
+	status = "okay";
+};
+
+/* Stage 2: PM8922 Haptic Vibrator (VIB_DRV at SSBI 0x4A) */
+&pm8921_vibrator {
 	status = "okay";
 };
 
@@ -456,4 +503,32 @@
 	assigned-clock-rates = <15060000>;
 	clock-frequency = <100000>;
 	status = "okay";
+};
+
+/* --- Stage 2: Sensor I2C bus (GSBI12 — accel/gyro/mag/ALS discovery) --- */
+&gsbi12 {
+	qcom,mode = <GSBI_PROT_I2C>;
+	status = "okay";
+};
+
+&gsbi12_i2c {
+	/delete-property/ pinctrl-0;
+	/delete-property/ pinctrl-1;
+	/delete-property/ pinctrl-names;
+	assigned-clocks = <&gcc GSBI12_QUP_CLK>;
+	assigned-clock-rates = <15060000>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	/* Aichi Steel AMI306 3-axis magnetometer (WHO_AM_I 0x0f = 0x46) */
+	magnetometer@e {
+		compatible = "asahi-kasei,ak8974";
+		reg = <0x0e>;
+	};
+
+	/* STMicroelectronics L3GD20 3-axis gyroscope (WHO_AM_I 0x0f = 0xd4) */
+	gyroscope@6a {
+		compatible = "st,l3gd20-gyro";
+		reg = <0x6a>;
+	};
 };

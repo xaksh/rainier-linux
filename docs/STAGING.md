@@ -108,7 +108,7 @@ This is exactly how we caught the 41-minute `rcu_preempt` stall / PM8922 unclaim
 | **`SYM` + `W/E/R/S/D/F/Z/X/C`** | Numbers **`1`–`9`** (`0` has its own key) |
 | **`Alt + Enter`** | Open terminal (`xfce4-terminal --disable-server`, UTF-8) |
 | **`Alt + Space`** | App launcher (`rofi`) |
-| **`Vol+` / `Vol-`** | **Up / Down** arrow (`Alt + Vol+/Vol-` = Page scroll up/down) |
+| **`Vol+` / `Vol-`** | **Up / Down** arrow (`Left aA + Vol+/Vol-` = Page scroll up/down) |
 | **`Middle` / `Alt + Middle`** | **Open new workspace** / **Close current workspace** |
 | **Touchscreen Swipe L/R & U/D** | Fast cursor **Left/Right** / smooth **Scroll Up/Down** (quick tap = click) |
 | **Power (short / hold 3 s)** | **0 ms screen + keyboard sleep/wake** / **Clean reboot to BB10** |

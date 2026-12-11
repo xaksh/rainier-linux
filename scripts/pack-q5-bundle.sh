@@ -12,7 +12,7 @@ OUT="$ART/bb10"
 WORK="/tmp/q5-bundle-work"
 rm -rf "$WORK" && mkdir -p "$WORK"
 
-CMDLINE="rainier_smp=boot cpuidle.off=1 clk_ignore_unused pd_ignore_unused root=/dev/mmcblk0p2 rootwait rw rainier.tft=off q20_park=0xbff7b000 q20_fb=clk+smmu+bars+video console=tty0 brcmfmac.roamoff=1"
+CMDLINE="rainier_smp=boot clk_ignore_unused pd_ignore_unused root=/dev/mmcblk0p2 rootwait rw rainier.tft=off q20_park=0xbff7b000 q20_fb=clk+smmu+bars+video console=tty0 brcmfmac.roamoff=1"
 
 echo "=== 1. Build ATAGs (0x90000100) ==="
 # Memory banks matching Q5 R094 pidin syspage=asinfo:

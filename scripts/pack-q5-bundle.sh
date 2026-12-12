@@ -12,7 +12,9 @@ OUT="$ART/bb10"
 WORK="/tmp/q5-bundle-work"
 rm -rf "$WORK" && mkdir -p "$WORK"
 
-CMDLINE="rainier_smp=boot clk_ignore_unused pd_ignore_unused root=/dev/mmcblk0p2 rootwait rw rainier.tft=off q20_park=0xbff7b000 q20_fb=clk+smmu+bars+video console=tty0 quiet loglevel=3 brcmfmac.roamoff=1"
+# consoleblank=0: prevent Linux's VT blank timer from firing .fb_blank while
+# Xorg is running (q5-pwrkeyd handles explicit pocket sleep via LM3585).
+CMDLINE="rainier_smp=boot clk_ignore_unused pd_ignore_unused root=/dev/mmcblk0p2 rootwait rw rainier.tft=off q20_park=0xbff7b000 q20_fb=clk+smmu+bars+video console=tty0 consoleblank=0 quiet loglevel=3 brcmfmac.roamoff=1"
 
 echo "=== 1. Build ATAGs (0x90000100) ==="
 # Memory banks matching Q5 R094 pidin syspage=asinfo:

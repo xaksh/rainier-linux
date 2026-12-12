@@ -160,3 +160,65 @@ After **each** phase, test unplugged (no USB cable!) via Wi-Fi SSH (`root@<q5-wi
 ### Target Milestones
 - **Good:** `< 900 mW` active idle (~7.5 h runtime), `< 600 mW` pocket sleep (~11+ h standby)
 - **Stretch:** `< 750 mW` active idle (~9 h runtime), `< 400 mW` pocket sleep (~17+ h standby)
+
+---
+
+## Phase 1 Completion Notes (2026-12-12)
+
+Phase 1 (live audit + battery attribution) is **done**. Full results, method,
+and raw data: [`POWER-AUDIT-PHASE1.md`](POWER-AUDIT-PHASE1.md); the measurement
+tool is saved as [`scripts/q5-phase1-measure.sh`](../scripts/q5-phase1-measure.sh).
+
+Key outcomes:
+
+- **Measured (VERIFIED):** idle floor **1,211 ± 8 mW**; Wi-Fi delta
+  **179 ± 11 mW**; LCD backlight at the battery-dim level **≈ 0 mW** — pocket
+  sleep is statistically identical to active idle (1,208 ± 5 mW). The ~1,200 mW
+  floor is entirely SoC/system-level, confirming §2's core insight.
+- **§2 attribution needs revision:** GPU/camera/video clocks are already
+  hardware-gated (BB10 left them off), and `pm_genpd_summary` is empty — no
+  genpd domains exist, so `pd_ignore_unused` is a no-op and domain-level power
+  is invisible to Linux. Phase 2's 200–450 mW estimate is not supported at
+  clock level; rescope it to the LPASS audio-interface clocks + `gsbi9_uart_clk`
+  (hw-on, zero consumers; ≤ ~50 mW, HYPOTHESIS).
+- **Phases 3 & 4 remain the main levers** (150–300 / 100–250 mW, HYPOTHESIS
+  until implemented). Kernel prerequisites confirmed present in the running
+  kernel: `CONFIG_QCOM_SPM=y`, `CONFIG_QCOM_SCM=y`,
+  `CONFIG_ARM_QCOM_SPM_CPUIDLE` not set, cpuidle bound with zero states.
+- **New measured lever (policy decision needed):** pocket-sleep Wi-Fi off =
+  **179 mW** — the largest identified standby saving, at the cost of losing
+  SSH/ZeroTier during sleep.
+- **CPU1 runtime offlining is impossible** (no hotplug support in
+  `rainier_smp.c`, no `cpu1/online` sysfs) — Phase 1 step 3's prohibition is
+  absolute, not just cautionary.
+- **Method is now proven:** per-phase settle + N raw `current_now`/`voltage_now`
+  samples with offline mean ± SEM, plus a per-phase USB-cable guard. A single
+  `q5-power` capture is no better than ~±40 mW; a mid-run cable reattach
+  silently invalidates everything after it (both happened on 2026-12-12 before
+  the guard existed).
+
+---
+
+## Phase 3 Outcome (2026-12-12 — Deferred)
+
+Stopping the DSI video-mode host (`DSI_CTRL &= ~7`) on `FB_BLANK_POWERDOWN` and
+restoring `DSI_CTRL` on `FB_BLANK_UNBLANK` was tested on hardware and **failed
+on resume**: without a full video-mode DSI PHY re-training / re-init sequence,
+the high-speed lane loses lock (`DLN0_PHY_ERR 0x88888`) and the panel stays
+black until reboot. The command-mode `takeover`/`reinit` steps cannot recover
+a stopped video-mode host either.
+
+- **Resolution:** `q20_fb_blank()` in [`kernel/rainier_fb.c`](../kernel/rainier_fb.c)
+  is now a **deliberate no-op** with a warning comment documenting
+  `DLN0_PHY_ERR 0x88888`. `consoleblank=0` is kept in
+  [`scripts/pack-q5-bundle.sh`](../scripts/pack-q5-bundle.sh) as hygiene.
+- **Current pocket sleep:** `q5-pwrkeyd` darkens the panel via the LM3585
+  backlight (`0/4095`) while scanout continues safely.
+- **Re-entry criterion:** Do **not** re-attempt stopping `DSI_CTRL` until a
+  complete MSM8960 DSI1 video-mode PHY + PLL + timing re-init sequence exists
+  for the Q5 panel.
+
+Observation (minor userspace follow-up): `q5-powerd` checks
+`/run/q5-screen-off` while `q5-pwrkeyd` writes `/run/q5-asleep` — aligning
+both scripts on `/run/q5-asleep` prevents plugging in USB during pocket sleep
+from re-lighting the backlights.

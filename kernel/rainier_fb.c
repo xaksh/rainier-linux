@@ -512,6 +512,7 @@ static struct q20_fb_dev {
 	char chain[160];
 
 	bool clk_ready, dsi_ready, mdp_ready, fb_registered, auto_refresh;
+	bool video_on;		/* video-mode scanout live */
 	bool mdp_irq_on, dsi_irq_on, irq_storm;
 	bool frame_pending;	/* a kick is waiting for the DSI host's "MDP done" */
 	spinlock_t irq_lock;	/* DSI_INT_CTRL masks */
@@ -1499,6 +1500,7 @@ static int q20_fb_step_dsi(void)
 	q->dsi_ready = false;
 	q->dsi_irq_on = false;
 	q->frame_pending = false;
+	q->video_on = false;	/* command-mode host init supersedes video mode */
 	if (q->mdp_ready) {
 		pr_info("dsi: MDP was set up for the old link: run the mdp step again\n");
 		q->mdp_ready = false;
@@ -2374,11 +2376,14 @@ static int q20_fb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long ar
 	return rc;
 }
 
+static int q20_fb_blank(int blank, struct fb_info *info);
+
 static const struct fb_ops q20_fb_ops = {
 	.owner		= THIS_MODULE,
 	FB_DEFAULT_IOMEM_OPS,
 	.fb_setcolreg	= q20_fb_setcolreg,
 	.fb_ioctl	= q20_fb_ioctl,
+	.fb_blank	= q20_fb_blank,
 };
 
 static void q20_fb_refresh_fn(struct work_struct *work)
@@ -2554,6 +2559,7 @@ static int q20_fb_step_video(void)
 	mdp_w(BIT(2 + MDP_PIPE_RGB1) | BIT(0), MDP_REG_FLUSH);
 	pr_info("video: MDP4 RGB1 -> 0x%08lx stride %u flushed (60 Hz DSI video mode)\n",
 		q->fb.phys, Q20_FB_STRIDE);
+	q->video_on = true;
 
 	if (q->fb_registered)
 		return 0;
@@ -2600,6 +2606,25 @@ static int q20_fb_step_video(void)
 	q->fb_registered = true;
 	pr_info("video: fb%d registered (%dx%d 32bpp at 0x%08lx)\n",
 		info->node, Q20_XRES, Q20_YRES, q->fb.phys);
+	return 0;
+}
+
+/*
+ * ---- blank/unblank: DEFERRED -- Phase-3 scanout stop -----------------------
+ *
+ * Stopping the DSI host engine (DSI_CTRL &= ~7) on blank and resuming with
+ * only a DSI_CTRL restore leaves the high-speed lane un-retrained: the panel
+ * loses sync (DLN0_PHY_ERR 0x88888, observed 2026-12-12) and the picture
+ * never comes back.  The takeover/reinit chains cannot recover it either --
+ * Linux has no video-mode DSI re-init sequence of its own (it inherits BB10's
+ * live host at handoff).  Until a proper video-mode PHY re-init exists,
+ * blanking is a deliberate no-op: q5-pwrkeyd still darkens the panel through
+ * the LM3585 backlight, the proven pre-Phase-3 pocket-sleep behaviour.  The
+ * scanout keeps running, so pocket sleep saves no display power -- that is
+ * the trade for a panel that cannot die.  See docs/POWER-SAVING-PLAN.md.
+ */
+static int q20_fb_blank(int blank, struct fb_info *info)
+{
 	return 0;
 }
 
@@ -2732,7 +2757,7 @@ static ssize_t q20_fb_stats_show(struct device *dev, struct device_attribute *at
 		mutex_unlock(&q->lock);
 	}
 	return scnprintf(buf, PAGE_SIZE,
-		"step=%s rc=%d clk=%d dsi=%d mdp=%d fb=%d auto=%d path=%s frames=%u ok=%u fail=%u mdp_irq=%u ov_done=%u dmap_done=%u underrun=%u dsi_irq=%u dsi_dma=%u dsi_mdp=%u dsi_err=%u cmd_ok=%u cmd_fail=%u last_mdp=0x%x last_dsi=0x%x err=0x%x/0x%x/0x%x/0x%x/0x%x rddpm=%d id=%d/%d storm=%d aborts=%d mdp_ver=0x%x stray=%u gfs=0x%x rst=0x%x lane=%s ulps_exit=%u/%u rehost=%u push=%u async=%u push_fail=%u/%u push_us=%u/%u/%u auto_skip=%u pushmode=%d swap=%d\n",
+		"step=%s rc=%d clk=%d dsi=%d mdp=%d fb=%d auto=%d path=%s frames=%u ok=%u fail=%u mdp_irq=%u ov_done=%u dmap_done=%u underrun=%u dsi_irq=%u dsi_dma=%u dsi_mdp=%u dsi_err=%u cmd_ok=%u cmd_fail=%u last_mdp=0x%x last_dsi=0x%x err=0x%x/0x%x/0x%x/0x%x/0x%x rddpm=%d id=%d/%d storm=%d aborts=%d mdp_ver=0x%x stray=%u gfs=0x%x rst=0x%x lane=%s ulps_exit=%u/%u rehost=%u push=%u async=%u push_fail=%u/%u push_us=%u/%u/%u auto_skip=%u pushmode=%d swap=%d video=%d\n",
 		q->last_step[0] ? q->last_step : "none", q->last_rc,
 		q->clk_ready, q->dsi_ready, q->mdp_ready, q->fb_registered,
 		q->auto_refresh, q->mdp_path ? "dma" : "ov",
@@ -2748,7 +2773,8 @@ static ssize_t q20_fb_stats_show(struct device *dev, struct device_attribute *at
 		q->push_us_last,
 		q->n_push > q->n_push_fail ?
 			(unsigned int)div_u64(q->push_us_sum, q->n_push - q->n_push_fail) : 0,
-		q->push_us_max, q->n_auto_skip, q->push_mode, q->mdp_swap);
+		q->push_us_max, q->n_auto_skip, q->push_mode, q->mdp_swap,
+		q->video_on);
 }
 
 static DEVICE_ATTR(cmd, S_IWUSR, NULL, q20_fb_cmd_store);

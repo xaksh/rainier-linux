@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""
+Rainier Power Button Daemon (/dev/input/event1):
+  - Short press (< 2.5s): toggle pocket sleep (LCD + kbd backlight off, MDP4/DSI1
+    scanout stopped via fb0/blank, grab keypad/sidekeys). After 5 min still
+    pocketed, Wi-Fi goes down (wifi-off, ~180 mW); waking brings it back.
+  - Long press (>= 3.0s): clean reboot back to BB10
+"""
+import fcntl, os, struct, subprocess, threading, time
+
+import re as _re
+def _find_ev(substr):
+    name = ""
+    with open("/proc/bus/input/devices") as f:
+        for line in f:
+            if line.startswith("N: Name="):
+                name = line
+            elif line.startswith("H: Handlers=") and substr in name:
+                m = _re.search(r"event\d+", line)
+                if m:
+                    return "/dev/input/" + m.group(0)
+    return None
+PWRKEY_DEV = _find_ev("pmic8xxx_pwrkey") or "/dev/input/event2"
+GRAB_DEVS = [d for d in (_find_ev("PMIC8XXX keypad"), _find_ev("gpio-keys")) if d]
+SLEEP_FLAG = "/run/q5-asleep"
+FB_BLANK = "/sys/class/graphics/fb0/blank"
+EVIOCGRAB = 0x40044590
+EV_KEY = 1
+KEY_POWER = 116
+FMT = "llHHi"
+SZ = struct.calcsize(FMT)
+
+WIFI_OFF_CONF = "/etc/rainier/pocket-wifi-off-s"  # seconds, 0 = never
+
+def wifi_off_delay():
+    try:
+        return int(open(WIFI_OFF_CONF).read().strip())
+    except (OSError, ValueError):
+        return 300
+
+asleep = False
+grabbed_fds = []
+wifi_timer = None
+wifi_was_off = False
+lock = threading.Lock()
+
+def pocket_wifi_off():
+    global wifi_was_off
+    with lock:
+        if not asleep or wifi_was_off:
+            return
+        wifi_was_off = True
+        # Inside the lock, so a wake during wifi-off waits for it to finish
+        # before wifi-up runs.
+        subprocess.run(["/usr/local/bin/wifi-off"], check=False)
+
+def set_sleep(sleep_on):
+    global asleep, grabbed_fds, wifi_timer, wifi_was_off
+    if sleep_on and not asleep:
+        open(SLEEP_FLAG, "w").close()
+        subprocess.run(["/usr/local/bin/q5-backlight", "off"], check=False)
+        try:
+            open(FB_BLANK, "w").write("1\n")
+        except OSError:
+            pass
+        for p in GRAB_DEVS:
+            try:
+                fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
+                fcntl.ioctl(fd, EVIOCGRAB, 1)
+                grabbed_fds.append(fd)
+            except OSError:
+                pass
+        asleep = True
+        delay = wifi_off_delay()
+        if delay > 0:
+            wifi_timer = threading.Timer(delay, pocket_wifi_off)
+            wifi_timer.daemon = True
+            wifi_timer.start()
+    elif not sleep_on and asleep:
+        if wifi_timer is not None:
+            wifi_timer.cancel()
+            wifi_timer = None
+        with lock:
+            asleep = False
+            restore = wifi_was_off
+            wifi_was_off = False
+        if restore:
+            subprocess.Popen(["/usr/local/bin/wifi-up"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        for fd in grabbed_fds:
+            try:
+                fcntl.ioctl(fd, EVIOCGRAB, 0)
+                os.close(fd)
+            except OSError:
+                pass
+        grabbed_fds = []
+        try:
+            open(FB_BLANK, "w").write("0\n")
+        except OSError:
+            pass
+        subprocess.run(["/usr/local/bin/q5-backlight", "on"], check=False)
+        try:
+            os.remove(SLEEP_FLAG)
+        except OSError:
+            pass
+        asleep = False
+
+def main():
+    fd = os.open(PWRKEY_DEV, os.O_RDONLY)
+    down_t = None
+    while True:
+        data = os.read(fd, SZ)
+        if len(data) != SZ:
+            continue
+        sec, usec, ev_type, code, val = struct.unpack(FMT, data)
+        if ev_type != EV_KEY or code != KEY_POWER:
+            continue
+        now = time.monotonic()
+        if val == 1:
+            down_t = now
+        elif val == 0 and down_t is not None:
+            held = now - down_t
+            down_t = None
+            if held >= 3.0:
+                subprocess.run(["/usr/local/bin/q5-backlight", "on"], check=False)
+                subprocess.run(["sync"], check=False)
+                subprocess.run(["reboot", "-f"], check=False)
+            elif held >= 0.05:
+                set_sleep(not asleep)
+
+if __name__ == "__main__":
+    main()

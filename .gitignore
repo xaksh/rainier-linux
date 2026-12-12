@@ -22,3 +22,4 @@ __pycache__/
 *.bundle
 zImage*
 *.dtb
+*.ko

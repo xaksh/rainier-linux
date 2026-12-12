@@ -1,0 +1,93 @@
+From: Rainier-Linux <xaksh@users.noreply.github.com>
+Subject: [PATCH] soc: qcom: spm + cpuidle: add SAW2 v1.1 Retention idle state (no TZ warm-boot)
+
+Add MSM8960 SAW2 v1.1 Retention (PM_SLEEP_MODE_RET, 800 mV retention voltage)
+at seq[16] of spm_reg_8064_cpu and wire "qcom,idle-state-ret" into
+cpuidle-qcom-spm.c without requiring TrustZone warm-boot.
+---
+--- a/drivers/cpuidle/cpuidle-qcom-spm.c
++++ b/drivers/cpuidle/cpuidle-qcom-spm.c
+@@ -57,6 +57,24 @@
+ 	return ret;
+ }
+ 
++static __cpuidle int spm_enter_wfi_state(struct cpuidle_device *dev,
++					 struct cpuidle_driver *drv, int idx)
++{
++	cpu_do_idle();
++	return idx;
++}
++
++static __cpuidle int spm_enter_ret_state(struct cpuidle_device *dev,
++					 struct cpuidle_driver *drv, int idx)
++{
++	struct cpuidle_qcom_spm_data *data = container_of(drv, struct cpuidle_qcom_spm_data,
++							  cpuidle_driver);
++	spm_set_low_power_mode(data->spm, PM_SLEEP_MODE_RET);
++	cpu_do_idle();
++	spm_set_low_power_mode(data->spm, PM_SLEEP_MODE_STBY);
++	return idx;
++}
++
+ static __cpuidle int spm_enter_idle_state(struct cpuidle_device *dev,
+ 					  struct cpuidle_driver *drv, int idx)
+ {
+@@ -70,7 +88,7 @@
+ 	.name = "qcom_spm",
+ 	.owner = THIS_MODULE,
+ 	.states[0] = {
+-		.enter			= spm_enter_idle_state,
++		.enter			= spm_enter_wfi_state,
+ 		.exit_latency		= 1,
+ 		.target_residency	= 1,
+ 		.power_usage		= UINT_MAX,
+@@ -80,6 +98,7 @@
+ };
+ 
+ static const struct of_device_id qcom_idle_state_match[] = {
++	{ .compatible = "qcom,idle-state-ret", .data = spm_enter_ret_state },
+ 	{ .compatible = "qcom,idle-state-spc", .data = spm_enter_idle_state },
+ 	{ },
+ };
+@@ -131,12 +150,16 @@
+ {
+ 	int cpu, ret;
+ 
+-	if (!qcom_scm_is_available())
+-		return -EPROBE_DEFER;
+-
+-	ret = qcom_scm_set_warm_boot_addr(cpu_resume_arm);
+-	if (ret)
+-		return dev_err_probe(&pdev->dev, ret, "set warm boot addr failed");
++	if (qcom_scm_is_available()) {
++		ret = qcom_scm_set_warm_boot_addr(cpu_resume_arm);
++		if (ret)
++			dev_info(&pdev->dev,
++				 "warm boot addr unavailable (%d); retention-only cpuidle\n",
++				 ret);
++	} else {
++		dev_info(&pdev->dev,
++			 "qcom_scm not available; registering retention-only cpuidle\n");
++	}
+ 
+ 	for_each_present_cpu(cpu) {
+ 		ret = spm_cpuidle_register(&pdev->dev, cpu);
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -241,12 +241,14 @@
+ 	.reg_offset = spm_reg_offset_v1_1,
+ 	.spm_cfg = 0x1F,
+ 	.pmic_dly = 0x02020004,
+-	.pmic_data[0] = 0x0084009C,
++	.pmic_data[0] = 0x0088009C, /* retention=800mV (0x88), active=PMIC_DATA_0[7:0] */
+ 	.pmic_data[1] = 0x00A4001C,
+ 	.seq = { 0x03, 0x0F, 0x00, 0x24, 0x54, 0x10, 0x09, 0x03, 0x01,
+-		0x10, 0x54, 0x30, 0x0C, 0x24, 0x30, 0x0F },
++		0x10, 0x54, 0x30, 0x0C, 0x24, 0x30, 0x0F,
++		0x00, 0x05, 0x03, 0x0D, 0x0B, 0x00, 0x0F },
+ 	.start_index[PM_SLEEP_MODE_STBY] = 0,
+ 	.start_index[PM_SLEEP_MODE_SPC] = 2,
++	.start_index[PM_SLEEP_MODE_RET] = 16,
+ 	.set_vdd = smp_set_vdd_v1_1,
+ 	.range = &spm_v1_1_regulator_range,
+ 	.init_uV = 1300000,

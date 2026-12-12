@@ -1,0 +1,18 @@
+# Auto-launch Rainier 5-second boot splash + Wi-Fi + Bluetooth + i3 on tty1 (once per boot)
+if [ "$(tty 2>/dev/null)" = "/dev/tty1" ] && [ ! -f /run/q5-booted ]; then
+    touch /run/q5-booted
+    export HOME=/root
+    cd /root
+    hostname q5
+    dmesg -n 1 2>/dev/null || true
+    # Phase 4b: cut idle microSD writes (PIO-mode SDCC3: ~52 IRQ/s -> 0)
+    mount -o remount,noatime,commit=60 / 2>/dev/null || true
+    sysctl -q -w vm.dirty_writeback_centisecs=3000 vm.dirty_expire_centisecs=6000 2>/dev/null || true
+    /usr/local/bin/wifi-up >/run/wifi-up.log 2>&1 &
+    setsid /usr/local/bin/wifi-watchdog </dev/null >/dev/null 2>&1 &
+    # Boot #40: pocket sleep also puts the panel to sleep (DCS, -45 mW measured)
+    echo 1 > /sys/module/rainier_fb/parameters/panel_sleep 2>/dev/null
+    /usr/local/bin/bt-up >/run/bt-up.log 2>&1 &
+    /usr/local/bin/q5-splash
+    exec /usr/local/bin/start-desktop >/run/startx.log 2>&1
+fi

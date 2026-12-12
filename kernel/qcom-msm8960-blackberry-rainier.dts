@@ -56,6 +56,7 @@
 			clock-names = "cpu";
 			cpu-supply = <&saw0_vreg>;
 			operating-points-v2 = <&cpu_opp_table>;
+			cpu-idle-states = <&CPU_RET>;
 		};
 		cpu@1 {
 			enable-method = "qcom,rainier-park-smp";
@@ -63,6 +64,31 @@
 			clock-names = "cpu";
 			cpu-supply = <&saw1_vreg>;
 			operating-points-v2 = <&cpu_opp_table>;
+			cpu-idle-states = <&CPU_RET>;
+		};
+
+		/*
+		 * Must stay present: without a DT idle state cpuidle-qcom-spm
+		 * does not register, and the Krait WFI fixup (patch 0006) lives
+		 * in its enter callbacks. Patch 0006 v2 boots this state
+		 * DISABLED (CPUIDLE_FLAG_OFF); enable per CPU via
+		 * /sys/devices/system/cpu/cpuN/cpuidle/state1/disable.
+		 */
+		idle-states {
+			CPU_RET: ret {
+				compatible = "qcom,idle-state-ret";
+				idle-state-name = "retention";
+				entry-latency-us = <150>;
+				exit-latency-us = <150>;
+				min-residency-us = <500>;
+				/*
+				 * Boot #34 (2026-12-12): retention stops the dg_timer
+				 * clocksource (phone clock lost ~14 s in 20 s of real time), so
+				 * every timer is late. local-timer-stop (tried on #34) does not
+				 * help; this state needs a clocksource that keeps running in
+				 * SAW2 retention before it can be enabled.
+				 */
+			};
 		};
 	};
 
@@ -84,11 +110,11 @@
 
 		opp-384000000 {
 			opp-hz = /bits/ 64 <384000000>;
-			opp-microvolt = <950000>;
+			opp-microvolt = <900000>;	/* Phase 4b: was 950000 (CAF 8960 PVS-nominal) */
 		};
 		opp-486000000 {
 			opp-hz = /bits/ 64 <486000000>;
-			opp-microvolt = <975000>;
+			opp-microvolt = <925000>;	/* Phase 4b: was 975000 (CAF 8960 PVS-nominal) */
 		};
 		opp-648000000 {
 			opp-hz = /bits/ 64 <648000000>;
@@ -346,7 +372,9 @@
 		resets = <&gcc SDC4_RESET>;
 		bus-width = <4>;
 		cap-sd-highspeed;
-		max-frequency = <48000000>;
+		/* Boot #35/36: 24 MHz (was 48). Brcmfmac still halts under sustained
+		 * bulk traffic at 24 and 16 MHz, so the clock is not the cause (OPEN). */
+		max-frequency = <24000000>;
 		non-removable;
 		cap-power-off-card;
 		keep-power-in-suspend;

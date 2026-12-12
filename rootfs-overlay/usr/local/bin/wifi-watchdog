@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Rainier: recover Wi-Fi after a brcmfmac SDIO halt without a reboot.
+# Follows the kernel log; on "failed backplane access over SDIO, halting
+# operation" it runs sdio-reset (at most once per 5 min). The halt is a
+# long-standing PIO RX-overrun bug on SDCC4 (see HANDOFF-PHASE4 §10-11).
+LOG=/run/wifi-watchdog.log
+MIN_GAP=300
+last=0
+echo "$(date '+%F %T') wifi-watchdog started (pid $$)" >> "$LOG"
+dmesg --follow-new --notime 2>/dev/null | while IFS= read -r line; do
+	case "$line" in
+	*"brcmf_sdio_dpc: failed backplane access over SDIO, halting operation"*)
+		now=$(cut -d. -f1 /proc/uptime)
+		[ $((now - last)) -lt $MIN_GAP ] && continue
+		last=$now
+		echo "$(date '+%F %T') SDIO halt seen, running sdio-reset" >> "$LOG"
+		echo "wifi-watchdog: SDIO halt, resetting 121c0000.mmc" > /dev/kmsg
+		/usr/local/bin/sdio-reset >> "$LOG" 2>&1
+		echo "$(date '+%F %T') sdio-reset done rc=$? ipv4=$(ip -4 -br a show wlan0 | awk '{print $3}')" >> "$LOG"
+		;;
+	esac
+done

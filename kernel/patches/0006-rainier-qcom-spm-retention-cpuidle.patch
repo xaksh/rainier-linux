@@ -1,0 +1,283 @@
+From: Rainier-Linux <xaksh@users.noreply.github.com>
+Subject: [PATCH v2] cpuidle: qcom-spm: Rainier Krait WFI fixup + SAW2 retention (no TZ)
+
+v2 (2026-12-12, after Boot #32 review):
+- WFI: clear Krait CPMR (p15,7,c15,c0,5) bit 17 only around each WFI and
+  restore it afterwards, exactly like CAF msm_arch_idle (idle-v7.S) for
+  MIDR 0x511F04xx / 0x510F06xx. Bit 16 (WFE erratum) is never touched.
+  Lives in the state enter callbacks, so it does not depend on a one-shot
+  write surviving TZ SMCs.
+- Retention state boots DISABLED (CPUIDLE_FLAG_OFF). Enable per CPU with
+  /sys/devices/system/cpu/cpuN/cpuidle/state1/disable, or boot with
+  cpuidle_qcom_spm.ret_default_on=1 once proven. Keeping the DT state means
+  the driver still registers (no state => -ENODEV => no WFI fixup).
+- Retention enter now does ct_cpuidle_enter/exit (DT states are RCU_IDLE).
+- All SCM calls and qcom,idle-state-spc removed (BB10 TZ refuses Qualcomm
+  CPU boot/power-down; SPC would hang the core).
+- Read-only boot log of SAW0/SAW1 as BB10 left them (before spm.c writes)
+  and of the L2 SAW2 at 0x02012000.
+- PMIC_DATA_0[23:16] = 0x88 (800 mV retention, matches BB10). PMIC_DATA_1
+  is left at the mainline value: smp_set_vdd_v1_1() rewrites it on DVFS.
+---
+--- a/drivers/cpuidle/cpuidle-qcom-spm.c
++++ b/drivers/cpuidle/cpuidle-qcom-spm.c
+@@ -16,11 +16,13 @@
+ #include <linux/platform_device.h>
+ #include <linux/cpuidle.h>
+ #include <linux/cpu_pm.h>
+-#include <linux/firmware/qcom/qcom_scm.h>
+ #include <soc/qcom/spm.h>
+ 
++#include <linux/smp.h>
++#include <linux/sizes.h>
++
++#include <asm/cputype.h>
+ #include <asm/proc-fns.h>
+-#include <asm/suspend.h>
+ 
+ #include "dt_idle_states.h"
+ 
+@@ -29,48 +31,125 @@
+ 	struct spm_driver_data *spm;
+ };
+ 
+-static int qcom_pm_collapse(unsigned long int unused)
++/*
++ * Rainier (BlackBerry Q5, MSM8960 Krait 200, MIDR 0x511F04xx).
++ *
++ * BB10, like CAF msm-3.4, runs with bit 17 of the implementation-defined
++ * CP15 register p15, 7, c15, c0, 5 (CPMR) set.  While it is set every WFI
++ * completes at once (~300 ns) instead of halting the core.  CAF's
++ * msm_arch_idle() (idle-v7.S) clears bit 17 only around the WFI, with
++ * interrupts masked, and puts the register back afterwards.  Do exactly the
++ * same here, so the steady-state value BB10/TZ chose is never changed
++ * outside the idle instruction itself.  Bit 16 (WFE-as-NOP, the Krait
++ * spinlock WFE erratum workaround) is never touched.
++ *
++ * Retention (PM_SLEEP_MODE_RET) is SAW2-only: the core stays powered at the
++ * retention voltage and wakes in hardware, so no TrustZone warm-boot address
++ * is needed.  BB10's TZ refuses Qualcomm's SCM CPU boot/power-down calls, so
++ * standalone power collapse (qcom,idle-state-spc) and every SCM call have
++ * been removed from this driver for Rainier.
++ */
++#define KRAIT_CPMR_WFI_NOP	BIT(17)
++
++static bool krait_wfi_fixup __ro_after_init;
++
++/* Retention starts disabled; enable at run time via cpuidle sysfs, or boot
++ * with cpuidle_qcom_spm.ret_default_on=1 once it is proven. */
++static bool ret_default_on;
++module_param(ret_default_on, bool, 0444);
++MODULE_PARM_DESC(ret_default_on, "Enable SAW2 retention idle state at boot");
++
++static __always_inline u32 krait_cpmr_read(void)
+ {
+-	qcom_scm_cpu_power_down(QCOM_SCM_CPU_PWR_DOWN_L2_ON);
++	u32 val;
+ 
+-	/*
+-	 * Returns here only if there was a pending interrupt and we did not
+-	 * power down as a result.
+-	 */
+-	return -1;
++	asm volatile("mrc p15, 7, %0, c15, c0, 5" : "=r" (val));
++	return val;
+ }
+ 
+-static int qcom_cpu_spc(struct spm_driver_data *drv)
++static __always_inline void krait_cpmr_write(u32 val)
+ {
+-	int ret;
++	asm volatile("mcr p15, 7, %0, c15, c0, 5\n\tisb" : : "r" (val) : "memory");
++}
+ 
+-	spm_set_low_power_mode(drv, PM_SLEEP_MODE_SPC);
+-	ret = cpu_suspend(0, qcom_pm_collapse);
+-	/*
+-	 * ARM common code executes WFI without calling into our driver and
+-	 * if the SPM mode is not reset, then we may accidentally power down the
+-	 * cpu when we intended only to gate the cpu clock.
+-	 * Ensure the state is set to standby before returning.
+-	 */
+-	spm_set_low_power_mode(drv, PM_SLEEP_MODE_STBY);
++/* Called with interrupts disabled (cpuidle). */
++static __cpuidle void rainier_krait_wfi(void)
++{
++	u32 cpmr;
++
++	if (!krait_wfi_fixup) {
++		cpu_do_idle();
++		return;
++	}
+ 
+-	return ret;
++	cpmr = krait_cpmr_read();
++	if (cpmr & KRAIT_CPMR_WFI_NOP)
++		krait_cpmr_write(cpmr & ~KRAIT_CPMR_WFI_NOP);
++	cpu_do_idle();
++	if (cpmr & KRAIT_CPMR_WFI_NOP)
++		krait_cpmr_write(cpmr);
+ }
+ 
+-static __cpuidle int spm_enter_idle_state(struct cpuidle_device *dev,
+-					  struct cpuidle_driver *drv, int idx)
++static __cpuidle int spm_enter_wfi_state(struct cpuidle_device *dev,
++					 struct cpuidle_driver *drv, int idx)
++{
++	/* State 0 is not RCU_IDLE: the cpuidle core handles ct_cpuidle_*. */
++	rainier_krait_wfi();
++	return idx;
++}
++
++static __cpuidle int spm_enter_ret_state(struct cpuidle_device *dev,
++					 struct cpuidle_driver *drv, int idx)
+ {
+ 	struct cpuidle_qcom_spm_data *data = container_of(drv, struct cpuidle_qcom_spm_data,
+ 							  cpuidle_driver);
+ 
+-	return CPU_PM_CPU_IDLE_ENTER_PARAM(qcom_cpu_spc, idx, data->spm);
++	spm_set_low_power_mode(data->spm, PM_SLEEP_MODE_RET);
++	/* DT idle states carry CPUIDLE_FLAG_RCU_IDLE: we own ct_cpuidle_*. */
++	ct_cpuidle_enter();
++	rainier_krait_wfi();
++	ct_cpuidle_exit();
++	/*
++	 * ARM common code executes WFI without calling into this driver, so
++	 * always fall back to clock gating before returning.
++	 */
++	spm_set_low_power_mode(data->spm, PM_SLEEP_MODE_STBY);
++	return idx;
++}
++
++static void krait_cpmr_report(void *info)
++{
++	pr_info("qcom-spm-cpuidle: cpu%u MIDR 0x%08x CPMR(c15,c0,5) 0x%08x (bit16 WFE-NOP %u, bit17 WFI-NOP %u)\n",
++		smp_processor_id(), read_cpuid_id(), krait_cpmr_read(),
++		!!(krait_cpmr_read() & BIT(16)), !!(krait_cpmr_read() & BIT(17)));
++}
++
++/* Read-only snapshot of the L2 SAW2 as BB10 left it (MSM8960: 0x02012000). */
++#define RAINIER_L2_SAW_PHYS	0x02012000
++static void rainier_dump_l2_saw(struct device *dev)
++{
++	void __iomem *b = ioremap(RAINIER_L2_SAW_PHYS, SZ_4K);
++	u32 seq[8];
++	int i;
++
++	if (!b)
++		return;
++	dev_info(dev, "l2 saw2 (read-only): cfg 0x%08x sts0 0x%08x sts1 0x%08x vctl 0x%08x avs 0x%08x spm_ctl 0x%08x pmic_dly 0x%08x data0 0x%08x data1 0x%08x\n",
++		 readl_relaxed(b + 0x08), readl_relaxed(b + 0x0c), readl_relaxed(b + 0x10),
++		 readl_relaxed(b + 0x14), readl_relaxed(b + 0x18), readl_relaxed(b + 0x20),
++		 readl_relaxed(b + 0x24), readl_relaxed(b + 0x28), readl_relaxed(b + 0x2c));
++	for (i = 0; i < 8; i++)
++		seq[i] = readl_relaxed(b + 0x80 + 4 * i);
++	dev_info(dev, "l2 saw2 seq[0..31]: %08x %08x %08x %08x %08x %08x %08x %08x\n",
++		 seq[0], seq[1], seq[2], seq[3], seq[4], seq[5], seq[6], seq[7]);
++	iounmap(b);
+ }
+ 
+ static struct cpuidle_driver qcom_spm_idle_driver = {
+ 	.name = "qcom_spm",
+ 	.owner = THIS_MODULE,
+ 	.states[0] = {
+-		.enter			= spm_enter_idle_state,
++		.enter			= spm_enter_wfi_state,
+ 		.exit_latency		= 1,
+ 		.target_residency	= 1,
+ 		.power_usage		= UINT_MAX,
+@@ -80,7 +159,7 @@
+ };
+ 
+ static const struct of_device_id qcom_idle_state_match[] = {
+-	{ .compatible = "qcom,idle-state-spc", .data = spm_enter_idle_state },
++	{ .compatible = "qcom,idle-state-ret", .data = spm_enter_ret_state },
+ 	{ },
+ };
+ 
+@@ -124,6 +203,13 @@
+ 	if (ret <= 0)
+ 		return ret ? : -ENODEV;
+ 
++	if (!ret_default_on) {
++		int i;
++
++		for (i = 1; i < data->cpuidle_driver.state_count; i++)
++			data->cpuidle_driver.states[i].flags |= CPUIDLE_FLAG_OFF;
++	}
++
+ 	return cpuidle_register(&data->cpuidle_driver, NULL);
+ }
+ 
+@@ -131,12 +217,13 @@
+ {
+ 	int cpu, ret;
+ 
+-	if (!qcom_scm_is_available())
+-		return -EPROBE_DEFER;
++	u32 midr = read_cpuid_id() & 0xffffff00;
+ 
+-	ret = qcom_scm_set_warm_boot_addr(cpu_resume_arm);
+-	if (ret)
+-		return dev_err_probe(&pdev->dev, ret, "set warm boot addr failed");
++	krait_wfi_fixup = midr == 0x511f0400 || midr == 0x510f0600;
++	dev_info(&pdev->dev, "Krait WFI fixup (CAF msm_arch_idle CPMR bit 17) %s; retention %s by default\n",
++		 krait_wfi_fixup ? "on" : "off", ret_default_on ? "enabled" : "disabled");
++	on_each_cpu(krait_cpmr_report, NULL, 1);
++	rainier_dump_l2_saw(&pdev->dev);
+ 
+ 	for_each_present_cpu(cpu) {
+ 		ret = spm_cpuidle_register(&pdev->dev, cpu);
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -241,11 +241,20 @@
+ 	.reg_offset = spm_reg_offset_v1_1,
+ 	.spm_cfg = 0x1F,
+ 	.pmic_dly = 0x02020004,
+-	.pmic_data[0] = 0x0084009C,
++	/*
++	 * Rainier: PMIC_DATA_0[23:16] = retention level 0x88 (FTSMPS band 2,
++	 * 700 mV + 8 * 12.5 mV = 800 mV), the value BB10 leaves in SAW0/SAW1.
++	 * PMIC_DATA_0[7:0] and PMIC_DATA_1[5:0]/[21:16] are rewritten with the
++	 * active level by smp_set_vdd_v1_1() on every DVFS change.
++	 */
++	.pmic_data[0] = 0x0088009C,
+ 	.pmic_data[1] = 0x00A4001C,
+ 	.seq = { 0x03, 0x0F, 0x00, 0x24, 0x54, 0x10, 0x09, 0x03, 0x01,
+-		0x10, 0x54, 0x30, 0x0C, 0x24, 0x30, 0x0F },
++		0x10, 0x54, 0x30, 0x0C, 0x24, 0x30, 0x0F,
++		/* 16: MSM_SPM_MODE_POWER_RETENTION (CAF board-8960.c) */
++		0x00, 0x05, 0x03, 0x0D, 0x0B, 0x00, 0x0F },
+ 	.start_index[PM_SLEEP_MODE_STBY] = 0,
++	.start_index[PM_SLEEP_MODE_RET] = 16,
+ 	.start_index[PM_SLEEP_MODE_SPC] = 2,
+ 	.set_vdd = smp_set_vdd_v1_1,
+ 	.range = &spm_v1_1_regulator_range,
+@@ -527,6 +536,27 @@
+ 	drv->dev = &pdev->dev;
+ 	platform_set_drvdata(pdev, drv);
+ 
++	/*
++	 * Rainier: log the SAW2 exactly as BB10 left it, before anything here
++	 * writes to it (loads only).
++	 */
++	if (drv->reg_data->reg_offset == spm_reg_offset_v1_1) {
++		void __iomem *b = drv->reg_base;
++		u32 q[8];
++		int i;
++
++		dev_info(&pdev->dev, "bb10 saw2: cfg 0x%08x sts0 0x%08x sts1 0x%08x vctl 0x%08x avs 0x%08x spm_ctl 0x%08x pmic_dly 0x%08x data0 0x%08x data1 0x%08x\n",
++			 readl_relaxed(b + 0x08), readl_relaxed(b + 0x0c),
++			 readl_relaxed(b + 0x10), readl_relaxed(b + 0x14),
++			 readl_relaxed(b + 0x18), readl_relaxed(b + 0x20),
++			 readl_relaxed(b + 0x24), readl_relaxed(b + 0x28),
++			 readl_relaxed(b + 0x2c));
++		for (i = 0; i < 8; i++)
++			q[i] = readl_relaxed(b + 0x80 + 4 * i);
++		dev_info(&pdev->dev, "bb10 saw2 seq[0..31]: %08x %08x %08x %08x %08x %08x %08x %08x\n",
++			 q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
++	}
++
+ 	/* Write the SPM sequences first.. */
+ 	addr = drv->reg_base + drv->reg_data->reg_offset[SPM_REG_SEQ_ENTRY];
+ 	__iowrite32_copy(addr, drv->reg_data->seq,

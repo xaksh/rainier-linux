@@ -222,3 +222,50 @@ Observation (minor userspace follow-up): `q5-powerd` checks
 `/run/q5-screen-off` while `q5-pwrkeyd` writes `/run/q5-asleep` — aligning
 both scripts on `/run/q5-asleep` prevents plugging in USB during pocket sleep
 from re-lighting the backlights.
+
+---
+
+## Phase 4 Breakthrough (2026-12-12 — Krait `WFI` Bug Solved Live!)
+
+Full engineering details and next-agent handoff: [`HANDOFF-PHASE4-KRAIT-WFI.md`](HANDOFF-PHASE4-KRAIT-WFI.md).
+
+- **Root cause found:** BB10 hands off both Krait 200 (`0x511f04d4`) cores with
+  `CP15 (p15, 7, Rt, c15, c0, 5) = 0x00030000`. Bit 16 (`0x10000`) is the Krait
+  `WFE`-as-NOP erratum chicken bit (keep set), while **bit 17 (`0x20000`) is
+  Krait's `WFI`-as-NOP chicken bit**, causing both cores to return from `WFI` in
+  **296 ns** (~359,000 `WFI/sec`, 0% real sleep).
+- **Verified live on Boot #32:** Clearing only bit 17 (`0x00030000 -> 0x00010000`)
+  with `state1` (`CPU_RET`) disabled dropped wakeups from **359,000/s → 14–18/s**
+  and achieved **99.4% / 99.6% true clock-gated `WFI` residency** on both cores
+  with full stability.
+- **Boot #33 (2026-12-12) — fix is permanent (VERIFIED):** `0006` v2 clears
+  CPMR bit 17 only around each `WFI` (CAF `msm_arch_idle` style) and restores it
+  (`CPMR = 0x00030000` outside idle on both CPUs). No module needed: **94–99%
+  `state0` residency at 19–54 entries/s** over a 10-minute soak, 3/3 TZ pets OK.
+- **SAW2 voltage encoding (VERIFIED by live reads):** FTSMPS band 2 = `0x80 |
+  n`, `700 mV + n × 12.5 mV`. `PMIC_DATA_1[7:0]` tracks DVFS: `0x14` (950 mV)
+  at 384 MHz, `0x2a` (1225 mV) at 1242 MHz; `0x1c` = 1050 mV. It is rewritten by
+  `smp_set_vdd_v1_1()` on every OPP change, so tuning its table value is a
+  no-op (the old "`0x1c` too low" theory is withdrawn). Retention level is
+  `PMIC_DATA_0[23:16]` = `0x88` = 800 mV (BB10 leaves `0x60` there, INFERRED
+  band 1 ≈ 550 mV, unused by BB10's own sequences).
+- **`CPU_RET` (`state1`) result (VERIFIED, Boot #33):** it enters and exits
+  without hanging (CPU1: 88–92% residency at 384 MHz, 90% at 1242 MHz). However,
+  while a core is in retention, cross-CPU wakeups become very slow: 20
+  `taskset` forks take 0.45–17 s instead of 0.21 s, and the both-CPU soak logged
+  25 two-second stalls. A 2 ms timer on the retained core cuts this to ~8×.
+  HYPOTHESIS: IPIs (SGIs) do not promptly wake a Krait core out of SAW2
+  retention; it waits for its own timer. **Retention stays OFF by default**
+  (`CPUIDLE_FLAG_OFF`).
+- **Remaining Phase 4 work:**
+  1. ~~Measure unplugged delta~~ **DONE (VERIFIED, Boot #33):** active idle
+     **1,211.3 ± 7.5 → 912.0 ± 6.8 mW (−299 mW)**, Wi-Fi down **1,032.7 → 719.4 mW
+     (−313 mW)**; ≈ 5.4 h → 7.2 h runtime (INFERRED). Details in the handoff doc §7.
+  2. Find the SAW2/GIC wakeup configuration CAF uses for 8960 retention (IPI
+     wake source) before enabling `state1` again.
+
+## Phase 4b (Boot #34, 2026-12-12)
+
+- VERIFIED: 384/486 MHz undervolt (900/925 mV) + microSD `noatime,commit=60` → active idle **879.8 ± 7.6 mW** (−32 mW vs Boot #33; **< 900 mW target met**). Pinned 384 MHz: 866.7 ± 3.3 mW.
+- VERIFIED: USB controller unbound on battery → **824.2 ± 2.3 mW (−42.5 mW)**. Needs `q5-powerd` auto-unbind/rebind keyed on the gauge's charging sign.
+- VERIFIED: SAW2 retention stops the `dg_timer` clocksource (time stalls), which is why `state1` is unusable; needs a retention-safe clocksource. Details: [`HANDOFF-PHASE4-KRAIT-WFI.md`](HANDOFF-PHASE4-KRAIT-WFI.md) §8.

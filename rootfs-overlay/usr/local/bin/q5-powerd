@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+import os, subprocess, time
+from collections import deque
+
+KBD_PATH = "/sys/class/backlight/rainier-kbd/brightness"
+LCD_SAVE = "/run/q5-powerd-lcd-ac"
+
+GAUGE_CUR = "/sys/class/power_supply/max170xx_battery/current_now"
+UDC_DEV = "12500000.usb"
+UDC_DRV = "/sys/bus/platform/drivers/msm_hsusb"
+GADGET = "/sys/kernel/config/usb_gadget/rainier"
+USB_IP = "172.16.42.1/24"
+USB_OFF_AFTER_S = 30      # on battery this long -> unbind the USB controller
+cur_hist = deque(maxlen=3)
+
+def udc_name():
+    try:
+        names = os.listdir("/sys/class/udc")
+        return names[0] if names else None
+    except OSError:
+        return None
+
+def gauge_says_plugged():
+    # Single readings are noisy (dips to -1.3 mA on a full battery with the
+    # cable in); on battery the Q5 draws ~-200 mA. Average the last 3 polls.
+    try:
+        cur_hist.append(int(open(GAUGE_CUR).read().strip()))
+    except (OSError, ValueError):
+        return False
+    return sum(cur_hist) / len(cur_hist) > -15000
+
+def is_plugged_in():
+    gauge = gauge_says_plugged()
+    udc = udc_name()
+    if udc:
+        try:
+            st = open(f"/sys/class/udc/{udc}/state").read().strip()
+            if st and st != "not attached":
+                return True
+        except OSError:
+            pass
+    return gauge
+
+# USB auto-off: the controller and its 60 MHz PHY clock cost ~35-42 mW on
+# battery. DISABLED by default: on Boot #35 an msm_hsusb unbind/rebind left
+# the UDC unable to start any gadget ("failed to start rainier: -2",
+# "kobject_add_internal failed for usb0 ... parent: net"; the unbind also logs
+# "Trying to free nonexistent resource <0x12500200-0x125003ff>"), with the
+# legacy g_ncm and the configfs gadget alike, so USB stays dead until reboot.
+# Opt in with /etc/rainier/usb-autooff only once the rebind path is fixed.
+# Touch /run/q5-usb-keep to keep USB on while on battery.
+def usb_autooff_supported():
+    return os.path.isdir(GADGET) and os.path.exists("/etc/rainier/usb-autooff")
+
+def usb_off():
+    if not udc_name():
+        return
+    try:
+        open(f"{UDC_DRV}/unbind", "w").write(UDC_DEV)
+        open("/dev/kmsg", "w").write("q5-powerd: USB controller off (battery)\n")
+    except OSError:
+        pass
+
+def usb_on():
+    if not udc_name():
+        try:
+            open(f"{UDC_DRV}/bind", "w").write(UDC_DEV)
+        except OSError:
+            pass
+    for _ in range(25):
+        udc = udc_name()
+        if udc:
+            break
+        time.sleep(0.2)
+    else:
+        return
+    try:
+        if not open(f"{GADGET}/UDC").read().strip():
+            open(f"{GADGET}/UDC", "w").write(udc)
+    except OSError:
+        pass
+    subprocess.run(["ip", "link", "set", "usb0", "up"], stderr=subprocess.DEVNULL)
+    subprocess.run(["ip", "addr", "replace", USB_IP, "dev", "usb0"], stderr=subprocess.DEVNULL)
+    try:
+        open("/dev/kmsg", "w").write("q5-powerd: USB controller on (charger)\n")
+    except OSError:
+        pass
+
+# Boot #40: USB gadget detach instead of a controller unbind. Writing "" to
+# the configfs UDC file stops the gadget and drops the D+ pull-up, while the
+# msm_hsusb controller stays bound, which avoids the rebind bug above.
+# Opt in with /etc/rainier/usb-detach (default off).
+usb_detached = False
+
+def usb_detach_supported():
+    return os.path.isdir(GADGET) and os.path.exists("/etc/rainier/usb-detach")
+
+def usb_detach():
+    global usb_detached
+    try:
+        open(f"{GADGET}/UDC", "w").write("\n")
+        usb_detached = True
+        open("/dev/kmsg", "w").write("q5-powerd: USB gadget detached (battery)\n")
+    except OSError:
+        pass
+
+def usb_attach():
+    global usb_detached
+    udc = udc_name()
+    if not udc:
+        return
+    try:
+        if not open(f"{GADGET}/UDC").read().strip():
+            open(f"{GADGET}/UDC", "w").write(udc)
+        usb_detached = False
+    except OSError:
+        return
+    subprocess.run(["ip", "link", "set", "usb0", "up"], stderr=subprocess.DEVNULL)
+    subprocess.run(["ip", "addr", "replace", USB_IP, "dev", "usb0"], stderr=subprocess.DEVNULL)
+    try:
+        open("/dev/kmsg", "w").write("q5-powerd: USB gadget attached (charger)\n")
+    except OSError:
+        pass
+
+def bt_has_connection():
+    try:
+        out = subprocess.check_output(["hcitool", "con"], stderr=subprocess.DEVNULL, text=True)
+        return len([l for l in out.splitlines() if "handle" in l.lower()]) > 0
+    except Exception:
+        return False
+
+def apply_profile(plugged):
+    # 1. CPU frequency & SAW2 voltage scaling
+    if not os.path.exists("/run/q5-cpu-override"):
+        gov = "schedutil" if plugged else "powersave"
+        maxf = "1242000" if plugged else "384000"
+        for n in (0, 1):
+            base = f"/sys/devices/system/cpu/cpufreq/policy{n}"
+            if not os.path.isdir(base):
+                continue
+            try:
+                open(f"{base}/scaling_governor", "w").write(gov)
+                open(f"{base}/scaling_max_freq", "w").write(maxf)
+            except OSError:
+                pass
+
+    # 2. Wi-Fi power_save always ON
+    subprocess.run(["iw", "dev", "wlan0", "set", "power_save", "on"], stderr=subprocess.DEVNULL)
+
+    # 3. Keyboard backlight: OFF on battery, ON on AC (skip if screen is locked/off)
+    if not os.path.exists("/run/q5-asleep"):
+        try:
+            open(KBD_PATH, "w").write("255" if plugged else "0")
+        except OSError:
+            pass
+
+    # 4. LCD backlight: gently dim to 15% on battery, restore AC level on plug-in
+    if not os.path.exists("/run/q5-asleep"):
+        try:
+            if not plugged:
+                out = subprocess.check_output(["/usr/local/bin/q5-backlight"], stderr=subprocess.DEVNULL, text=True)
+                for line in out.splitlines():
+                    if line.startswith("LCD raw:"):
+                        cur = int(line.split(":")[1].split("/")[0].strip())
+                        if cur > 150:
+                            open(LCD_SAVE, "w").write(str(cur))
+                subprocess.run(["/usr/local/bin/q5-backlight", "lcd", "15"], stderr=subprocess.DEVNULL)
+            else:
+                if os.path.exists(LCD_SAVE):
+                    raw = open(LCD_SAVE).read().strip()
+                    subprocess.run(["/usr/local/bin/q5-backlight", "lcd-raw", raw], stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+    # 5. Bluetooth: bring hci0 down on battery if no active BT connection; bring up on AC
+    if not plugged:
+        if not bt_has_connection():
+            subprocess.run(["hciconfig", "hci0", "down"], stderr=subprocess.DEVNULL)
+    else:
+        if not os.path.exists("/run/q5-bt-off"):
+            subprocess.run(["hciconfig", "hci0", "up"], stderr=subprocess.DEVNULL)
+
+last = None
+bat_since = None
+while True:
+    plugged = is_plugged_in()
+    if plugged != last:
+        last = plugged
+        try:
+            open("/run/q5-power-mode", "w").write("AC\n" if plugged else "BAT\n")
+        except OSError:
+            pass
+        apply_profile(plugged)
+        bat_since = None if plugged else time.monotonic()
+    if usb_detach_supported():
+        if plugged:
+            if usb_detached:
+                usb_attach()
+        elif (bat_since is not None and not usb_detached
+              and not os.path.exists("/run/q5-usb-keep")
+              and time.monotonic() - bat_since >= USB_OFF_AFTER_S):
+            usb_detach()
+    elif usb_autooff_supported():
+        if plugged:
+            if not udc_name():
+                usb_on()
+        elif (bat_since is not None and udc_name()
+              and not os.path.exists("/run/q5-usb-keep")
+              and time.monotonic() - bat_since >= USB_OFF_AFTER_S):
+            usb_off()
+    time.sleep(3)

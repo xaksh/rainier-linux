@@ -302,6 +302,9 @@ static int rainier_dsi1_irq;
 #define DSI_LANE(n)		(0x300 + 0x40 * (n))	/* 4 = clock lane */
 #define DSI_PHY_TIMING(n)	(0x440 + 4 * (n))
 #define DSI_PHY_CTRL(n)		(0x470 + 4 * (n))
+#define DSI_PHY_REG(n)		(0x500 + 4 * (n))	/* PHY regulator 0..4 */
+#define Q20_DSI_SAVE_N		(0x520 / 4)
+#define MDP_DSI_VIDEO_EN	0xE0000	/* MDP4 DSI_VIDEO_BASE: timing generator on */
 #define DSI_PHY_STRENGTH(n)	(0x480 + 4 * (n))
 #define DSI_PHY_BIST(n)		(0x48C + 4 * (n))	/* 0..4 */
 #define DSI_PHY_LDO		0x4B0
@@ -486,6 +489,18 @@ static int q20_fb_idle_ms = 1000;
 module_param_named(idle_ms, q20_fb_idle_ms, int, 0644);
 MODULE_PARM_DESC(idle_ms, "push mode: refresh by timer after this long without a push; 0: never");
 
+static int q20_fb_pocket_stop;
+module_param_named(pocket_stop, q20_fb_pocket_stop, int, 0644);
+MODULE_PARM_DESC(pocket_stop, "video mode, on fb blank: 0 nothing (default), 1 stop the MDP timing generator, 2 also power the DSI PLL/PHY/host down and replay the registers on unblank");
+
+static int q20_fb_panel_sleep;
+module_param_named(panel_sleep, q20_fb_panel_sleep, int, 0644);
+MODULE_PARM_DESC(panel_sleep, "video mode, on fb blank: 1 send the panel Display Off + Sleep In, and Sleep Out + Display On on unblank; 0 nothing (default)");
+
+static int q20_fb_blank_max_ms;
+module_param_named(blank_max_ms, q20_fb_blank_max_ms, int, 0644);
+MODULE_PARM_DESC(blank_max_ms, "test safety net: unblank by itself this long after a blank; 0: never (default)");
+
 /* /dev/fb0 ioctls; the argument of PUSH is the flags word itself */
 #define Q20FB_IOC_PUSH		_IO('Q', 0x20)
 #define Q20FB_IOC_WAIT		_IO('Q', 0x21)
@@ -513,6 +528,15 @@ static struct q20_fb_dev {
 
 	bool clk_ready, dsi_ready, mdp_ready, fb_registered, auto_refresh;
 	bool video_on;		/* video-mode scanout live */
+
+	/* pocket-sleep scanout stop (.fb_blank, pocket_stop) */
+	int blank_level;	/* 0 running, else the pocket_stop level in force */
+	bool panel_asleep;	/* Sleep In sent by .fb_blank */
+	unsigned int n_vdcs, n_vdcs_fail;
+	u32 tg_saved;		/* MDP DSI video timing generator enable */
+	u32 dsi_saved[Q20_DSI_SAVE_N];	/* DSI1 0x000..0x51c as found at blank */
+	struct delayed_work unblank_work;
+	unsigned int n_blank, n_unblank, n_pll_fail;
 	bool mdp_irq_on, dsi_irq_on, irq_storm;
 	bool frame_pending;	/* a kick is waiting for the DSI host's "MDP done" */
 	spinlock_t irq_lock;	/* DSI_INT_CTRL masks */
@@ -2610,21 +2634,240 @@ static int q20_fb_step_video(void)
 }
 
 /*
- * ---- blank/unblank: DEFERRED -- Phase-3 scanout stop -----------------------
+ * ---- blank/unblank: pocket-sleep scanout stop (Boot #39, pocket_stop) ----
  *
- * Stopping the DSI host engine (DSI_CTRL &= ~7) on blank and resuming with
- * only a DSI_CTRL restore leaves the high-speed lane un-retrained: the panel
- * loses sync (DLN0_PHY_ERR 0x88888, observed 2026-12-12) and the picture
- * never comes back.  The takeover/reinit chains cannot recover it either --
- * Linux has no video-mode DSI re-init sequence of its own (it inherits BB10's
- * live host at handoff).  Until a proper video-mode PHY re-init exists,
- * blanking is a deliberate no-op: q5-pwrkeyd still darkens the panel through
- * the LM3585 backlight, the proven pre-Phase-3 pocket-sleep behaviour.  The
- * scanout keeps running, so pocket sleep saves no display power -- that is
- * the trade for a panel that cannot die.  See docs/POWER-SAVING-PLAN.md.
+ * Phase 3 stopped only the DSI host (DSI_CTRL &= ~7) while MDP kept timing a
+ * video stream into it, then restored DSI_CTRL alone; the panel never got a
+ * picture back.  This follows the CAF msm-3.4 order instead
+ * (mdp4_dsi_video_off/on, mipi_dsi_off/on, msm_dss_io_8960.c):
+ *
+ *   level 1  MDP timing generator off (MDP + 0xE0000 = 0, 20 ms); on unblank
+ *            the generator is switched back on.  PLL, PHY and host stay up.
+ *   level 2  level 1, then every DSI1 register is saved, the PLL is switched
+ *            off (PLL_CTRL_0 = 0), the host disabled (DSI_CTRL = 0) and the
+ *            PHY powered down as mipi_dsi_phy_ctrl(0) does.  On unblank the
+ *            saved values are written back in mipi_dsi_phy_init() order (PHY
+ *            reset, regulator, strength/ctrl/lanes/timing, PLL dividers), the
+ *            PLL is started and its ready bit polled, the host gets a soft
+ *            reset and its registers back, then DSI_CTRL, then the timing
+ *            generator.  The values are BB10's own, read back live.
+ *
+ * The panel gets no command either way.  Default pocket_stop = 0 keeps the
+ * old behaviour (blank does nothing; q5-pwrkeyd darkens the backlight).
+ * blank_max_ms > 0 unblanks by itself as a safety net while testing.
  */
+static const u16 q20_dsi_host_restore[] = {
+	0x00c, 0x010, 0x014, 0x018, 0x020, 0x024, 0x028, 0x02c, 0x030, 0x034,
+	0x038, 0x03c, 0x040, 0x050, 0x078, 0x07c, 0x080, 0x0a8, 0x0ac, 0x0c0,
+	0x0c4, 0x0c8, 0x108, 0x10c, 0x118, 0x11c,
+};
+
+#define SAVED(o)	(q->dsi_saved[(o) / 4])
+
+/*
+ * A DCS short write (no parameter) through the command DMA while the video
+ * engine runs.  The live host has DSI_CTRL b2 (command mode enable) set next
+ * to video mode, so the command DMA is inserted into the blanking period, as
+ * CAF mipi_dsi_cmds_tx() does for video panels.  The normal command path
+ * (q20_fb_dsi_tx) waits for the whole host to be idle, which never happens
+ * in video mode, so this waits only for the command engine and DMA.
+ */
+static int q20_fb_dsi_vdcs(u8 dcs, unsigned int wait_ms)
+{
+	struct q20_fb_dev *q = &q20fb;
+	u32 hdr = DSI_HDR_LAST | DSI_HDR_DTYPE(DT_DCS_WRITE) | DSI_HDR_DATA1(dcs);
+	unsigned int before = q->n_dsi_dma;
+	unsigned long end;
+	int t;
+	u32 st;
+
+	for (t = 0; t < 50 && (dsi_r(DSI_STATUS) & 3); t++)
+		usleep_range(1000, 1200);
+	memcpy(q->cmd.virt, &hdr, 4);
+	wmb();
+	st = dsi_r(DSI_INT_CTRL);
+	if (st & DSI_INT_DMA_DONE)		/* stale "done": acknowledge it */
+		dsi_w((st & DSI_INT_MASKS) | DSI_INT_DMA_DONE, DSI_INT_CTRL);
+	dsi_w(q->cmd.phys, DSI_DMA_CMD_OFFSET);
+	dsi_w(4, DSI_DMA_CMD_LENGTH);
+	dsi_w(1, DSI_CMD_DMA_TRIGGER);
+	end = jiffies + msecs_to_jiffies(100);
+	for (;;) {
+		st = dsi_r(DSI_INT_CTRL);
+		if (st & DSI_INT_DMA_DONE) {
+			dsi_w((st & DSI_INT_MASKS) | DSI_INT_DMA_DONE, DSI_INT_CTRL);
+			break;
+		}
+		if (q->n_dsi_dma != before)	/* the ISR took it */
+			break;
+		if (!time_before(jiffies, end)) {
+			q->n_vdcs_fail++;
+			pr_err("pocket: DCS %02Xh: no DMA done in 100 ms: STATUS 0x%x INT 0x%x ACK 0x%x\n",
+			       dcs, dsi_r(DSI_STATUS), st, dsi_r(DSI_ACK_ERR_STATUS));
+			return -ETIMEDOUT;
+		}
+		usleep_range(200, 300);
+	}
+	q->n_vdcs++;
+	if (wait_ms)
+		msleep(wait_ms);
+	return 0;
+}
+
+static void q20_fb_panel_sleep_in(struct q20_fb_dev *q)
+{
+	int a = q20_fb_dsi_vdcs(0x28, 20);	/* Display Off */
+	int b = q20_fb_dsi_vdcs(0x10, 120);	/* Sleep In */
+
+	q->panel_asleep = true;
+	pr_info("pocket: panel Display Off %d, Sleep In %d\n", a, b);
+}
+
+static void q20_fb_panel_wake(struct q20_fb_dev *q)
+{
+	int a = q20_fb_dsi_vdcs(0x11, 120);	/* Sleep Out */
+	int b = q20_fb_dsi_vdcs(0x29, 20);	/* Display On */
+
+	q->panel_asleep = false;
+	pr_info("pocket: panel Sleep Out %d, Display On %d\n", a, b);
+}
+
+static void q20_fb_dsi_down(struct q20_fb_dev *q)
+{
+	unsigned int i;
+
+	for (i = 0; i < Q20_DSI_SAVE_N; i++)
+		q->dsi_saved[i] = dsi_r(i * 4);
+	dsi_w(0, DSI_PLL_CTRL(0));		/* mipi_dsi_clk_disable: PLL off */
+	dsi_w(0, DSI_CTRL);			/* "disable dsi engine" */
+	dsi_w(0x05f, DSI_PLL_CTRL(5));		/* mipi_dsi_phy_ctrl(0) */
+	dsi_w(0x02, DSI_PHY_REG(0));
+	dsi_w(0x00, DSI_PHY_CTRL(0));
+	dsi_w(0x7f, DSI_PHY_CTRL(1));
+	dsi_w(0, DSI_CLK_CTRL);
+}
+
+static int q20_fb_dsi_up(struct q20_fb_dev *q)
+{
+	unsigned int i, o;
+	int t;
+
+	dsi_w(0x050, DSI_PLL_CTRL(5));		/* mipi_dsi_phy_ctrl(1) */
+	dsi_w(1, DSI_PHY_SW_RESET);		/* mipi_dsi_phy_init() */
+	udelay(10);
+	dsi_w(0, DSI_PHY_SW_RESET);
+	for (i = 0; i < 5; i++)			/* regulator */
+		dsi_w(SAVED(DSI_PHY_REG(i)), DSI_PHY_REG(i));
+	for (o = 0x300; o < 0x500; o += 4)	/* lanes, timing, ctrl, strength, cal */
+		dsi_w(SAVED(o), o);
+	for (i = 1; i < 20; i++)		/* PLL dividers */
+		dsi_w(SAVED(DSI_PLL_CTRL(i)), DSI_PLL_CTRL(i));
+	dsi_w(SAVED(DSI_PLL_CTRL(0)) & ~1u, DSI_PLL_CTRL(0));
+	dsi_w(SAVED(DSI_PLL_CTRL(0)) | 1u, DSI_PLL_CTRL(0));	/* mipi_dsi_clk_enable */
+	for (t = 0; t < 1000 && !(dsi_r(DSI_PLL_STATUS) & 1); t++)
+		udelay(10);
+	if (!(dsi_r(DSI_PLL_STATUS) & 1)) {
+		q->n_pll_fail++;
+		pr_err("pocket: DSI PLL not ready after 10 ms (PLL_STATUS 0x%x)\n",
+		       dsi_r(DSI_PLL_STATUS));
+		return -ETIMEDOUT;
+	}
+	dsi_w(1, DSI_SOFT_RESET);		/* mipi_dsi_sw_reset */
+	dsi_w(0, DSI_SOFT_RESET);
+	for (i = 0; i < ARRAY_SIZE(q20_dsi_host_restore); i++)
+		dsi_w(SAVED(q20_dsi_host_restore[i]), q20_dsi_host_restore[i]);
+	dsi_w(SAVED(DSI_CTRL), DSI_CTRL);
+	return 0;
+}
+
+static void q20_fb_do_unblank(struct q20_fb_dev *q)
+{
+	int rc = 0;
+
+	if (!q->blank_level && !q->panel_asleep)
+		return;
+	if (q->blank_level >= 2) {
+		rc = q20_fb_dsi_up(q);
+		if (rc)		/* one more try from the top */
+			rc = q20_fb_dsi_up(q);
+	}
+	if (q->blank_level)
+		mdp_w(q->tg_saved, MDP_DSI_VIDEO_EN);
+	if (q->panel_asleep) {
+		msleep(20);	/* a few frames of video before Sleep Out */
+		q20_fb_panel_wake(q);
+	}
+	q->n_unblank++;
+	pr_info("pocket: unblank level %d rc %d: DSI_CTRL 0x%x STATUS 0x%x PLL 0x%x DLN0_ERR 0x%x TG %d\n",
+		q->blank_level, rc, dsi_r(DSI_CTRL), dsi_r(DSI_STATUS),
+		dsi_r(DSI_PLL_STATUS), dsi_r(DSI_DLN0_PHY_ERR),
+		mdp_r(MDP_DSI_VIDEO_EN));
+	q->blank_level = 0;
+}
+
+static void q20_fb_unblank_fn(struct work_struct *work)
+{
+	struct q20_fb_dev *q = &q20fb;
+
+	mutex_lock(&q->lock);
+	if (q->blank_level)
+		pr_warn("pocket: blank_max_ms reached, unblanking\n");
+	q20_fb_do_unblank(q);
+	mutex_unlock(&q->lock);
+}
+
 static int q20_fb_blank(int blank, struct fb_info *info)
 {
+	struct q20_fb_dev *q = &q20fb;
+	int level = clamp(q20_fb_pocket_stop, 0, 2);
+
+	if (!q->video_on)
+		return 0;
+	if (blank == FB_BLANK_UNBLANK) {
+		cancel_delayed_work_sync(&q->unblank_work);
+		mutex_lock(&q->lock);
+		q20_fb_do_unblank(q);
+		mutex_unlock(&q->lock);
+		return 0;
+	}
+	mutex_lock(&q->lock);
+	if (q->blank_level || q->panel_asleep || (!level && !q20_fb_panel_sleep)) {
+		mutex_unlock(&q->lock);
+		return 0;
+	}
+	if (q20_fb_panel_sleep)
+		q20_fb_panel_sleep_in(q);	/* while the video still runs */
+	if (level) {
+		q->tg_saved = mdp_r(MDP_DSI_VIDEO_EN);
+		mdp_w(0, MDP_DSI_VIDEO_EN);	/* mdp4_dsi_video_tg_off */
+		msleep(20);
+		if (level >= 2)
+			q20_fb_dsi_down(q);
+	}
+	q->blank_level = level;
+	q->n_blank++;
+	pr_info("pocket: blank level %d panel_sleep %d (TG was %d)\n", level,
+		q->panel_asleep, q->tg_saved);
+	mutex_unlock(&q->lock);
+	if (q20_fb_blank_max_ms > 0)
+		schedule_delayed_work(&q->unblank_work,
+				      msecs_to_jiffies(q20_fb_blank_max_ms));
+	return 0;
+}
+
+static int q20_fb_step_psleep(void)
+{
+	if (!q20fb.video_on)
+		return -ENODEV;
+	q20_fb_panel_sleep_in(&q20fb);
+	return 0;
+}
+
+static int q20_fb_step_pwake(void)
+{
+	if (!q20fb.video_on)
+		return -ENODEV;
+	q20_fb_panel_wake(&q20fb);
 	return 0;
 }
 
@@ -2655,6 +2898,8 @@ static const struct q20_fb_step {
 	{ "noauto",	q20_fb_step_noauto },
 	{ "te",		q20_fb_step_te },
 	{ "video",	q20_fb_step_video },
+	{ "psleep",	q20_fb_step_psleep },	/* video mode: Display Off + Sleep In */
+	{ "pwake",	q20_fb_step_pwake },	/* video mode: Sleep Out + Display On */
 };
 
 #define Q20_CHAIN_TAKEOVER	"clk+smmu+dsi+mdp+bars+frame+rddpm+fb"
@@ -2757,7 +3002,7 @@ static ssize_t q20_fb_stats_show(struct device *dev, struct device_attribute *at
 		mutex_unlock(&q->lock);
 	}
 	return scnprintf(buf, PAGE_SIZE,
-		"step=%s rc=%d clk=%d dsi=%d mdp=%d fb=%d auto=%d path=%s frames=%u ok=%u fail=%u mdp_irq=%u ov_done=%u dmap_done=%u underrun=%u dsi_irq=%u dsi_dma=%u dsi_mdp=%u dsi_err=%u cmd_ok=%u cmd_fail=%u last_mdp=0x%x last_dsi=0x%x err=0x%x/0x%x/0x%x/0x%x/0x%x rddpm=%d id=%d/%d storm=%d aborts=%d mdp_ver=0x%x stray=%u gfs=0x%x rst=0x%x lane=%s ulps_exit=%u/%u rehost=%u push=%u async=%u push_fail=%u/%u push_us=%u/%u/%u auto_skip=%u pushmode=%d swap=%d video=%d\n",
+		"step=%s rc=%d clk=%d dsi=%d mdp=%d fb=%d auto=%d path=%s frames=%u ok=%u fail=%u mdp_irq=%u ov_done=%u dmap_done=%u underrun=%u dsi_irq=%u dsi_dma=%u dsi_mdp=%u dsi_err=%u cmd_ok=%u cmd_fail=%u last_mdp=0x%x last_dsi=0x%x err=0x%x/0x%x/0x%x/0x%x/0x%x rddpm=%d id=%d/%d storm=%d aborts=%d mdp_ver=0x%x stray=%u gfs=0x%x rst=0x%x lane=%s ulps_exit=%u/%u rehost=%u push=%u async=%u push_fail=%u/%u push_us=%u/%u/%u auto_skip=%u pushmode=%d swap=%d video=%d blank=%d/%u/%u pll_fail=%u panel_asleep=%d vdcs=%u/%u\n",
 		q->last_step[0] ? q->last_step : "none", q->last_rc,
 		q->clk_ready, q->dsi_ready, q->mdp_ready, q->fb_registered,
 		q->auto_refresh, q->mdp_path ? "dma" : "ov",
@@ -2774,7 +3019,7 @@ static ssize_t q20_fb_stats_show(struct device *dev, struct device_attribute *at
 		q->n_push > q->n_push_fail ?
 			(unsigned int)div_u64(q->push_us_sum, q->n_push - q->n_push_fail) : 0,
 		q->push_us_max, q->n_auto_skip, q->push_mode, q->mdp_swap,
-		q->video_on);
+		q->video_on, q->blank_level, q->n_blank, q->n_unblank, q->n_pll_fail, q->panel_asleep, q->n_vdcs, q->n_vdcs_fail);
 }
 
 static DEVICE_ATTR(cmd, S_IWUSR, NULL, q20_fb_cmd_store);
@@ -2816,6 +3061,7 @@ static int __init q20_fb_init(void)
 	init_waitqueue_head(&q->wq);
 	INIT_DELAYED_WORK(&q->boot_work, q20_fb_boot_fn);
 	INIT_DELAYED_WORK(&q->refresh_work, q20_fb_refresh_fn);
+	INIT_DELAYED_WORK(&q->unblank_work, q20_fb_unblank_fn);
 	INIT_WORK(&q->push_work, q20_fb_push_fn);
 	q->push_wq = create_singlethread_workqueue("q20fb_push");
 	if (!q->push_wq)

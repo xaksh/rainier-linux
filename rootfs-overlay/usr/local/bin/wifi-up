@@ -1,0 +1,33 @@
+#!/bin/sh
+# Rainier Wi-Fi bring-up (Boot #33 rework, 2026-12-12).
+# brcmfmac picks a random MAC every boot, so the router hands out a new
+# lease each time and the first DHCP attempt often lands in IPv4LL. Use a
+# stable locally-administered MAC (derived once from /etc/machine-id and kept
+# in /etc/rainier/wlan0.mac), wait for association, then start dhcpcd and
+# re-kick it if no IPv4 address shows up.
+MACF=/etc/rainier/wlan0.mac
+if [ ! -s "$MACF" ]; then
+	mkdir -p /etc/rainier
+	h=$(sha256sum /etc/machine-id | cut -c1-10)
+	echo "02:$(echo "$h" | sed 's/\(..\)/\1:/g; s/:$//')" > "$MACF"
+fi
+ip link set wlan0 down 2>/dev/null
+ip link set wlan0 address "$(cat "$MACF")" 2>/dev/null || true
+ip link set wlan0 up
+wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant/wpa_supplicant.conf 2>/dev/null || true
+i=0
+while [ $i -lt 30 ] && ! iw dev wlan0 link | grep -q '^Connected'; do sleep 1; i=$((i + 1)); done
+iw dev wlan0 set power_save on 2>/dev/null || true
+# Boot #34: boot-time DHCP gets no answer until a later rebind; keep a
+# debug log of each boot's attempt to find out why.
+dhcpcd -d --logfile /run/dhcpcd-wlan0.log -b wlan0
+(iw event -t > /run/iw-event.log 2>&1 &)
+for t in 20 40 80; do
+	sleep "$t"
+	ip -4 addr show wlan0 | grep -q 'inet 192\.\|inet 10\.\|inet 172\.' && exit 0
+	echo "wifi-up: no IPv4 after ${t}s, rebinding" >&2
+	dhcpcd -n wlan0
+done
+echo "wifi-up: still no IPv4, bouncing wlan0" >&2
+ip link set wlan0 down; sleep 1; ip link set wlan0 up
+

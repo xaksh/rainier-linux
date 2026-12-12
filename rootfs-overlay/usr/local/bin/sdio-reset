@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Reset the BCM4334 Wi-Fi SDIO host (SDCC4, 121c0000.mmc) and reconnect.
+# Unbind waits for brcmfmac to time out (~2 min) after an SDIO halt.
+D=/sys/bus/amba/drivers/mmci-pl18x
+echo 121c0000.mmc > $D/unbind
+sleep 1
+echo 121c0000.mmc > $D/bind
+for i in $(seq 1 30); do [ -e /sys/class/net/wlan0 ] && break; sleep 1; done
+sleep 2
+exec /usr/local/bin/wifi-up

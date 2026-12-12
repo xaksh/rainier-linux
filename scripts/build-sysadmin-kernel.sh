@@ -25,7 +25,48 @@ else
     echo "patch already applied: 0002-rainier-pm8922-tft-watchdog.patch"
 fi
 
-cp "$REPO/kernel/config/rainier-sysadmin.fragment" "$CACHE/merge-sysadmin.fragment"
+# 0006 v2: Krait WFI fixup (CPMR bit 17 around WFI) + default-off SAW2 retention.
+# Boot #32's v1 is reversed first if the cached tree still carries it.
+if grep -q "spm_enter_ret_state" "$SRC/drivers/cpuidle/cpuidle-qcom-spm.c" && \
+   ! grep -q "rainier_krait_wfi" "$SRC/drivers/cpuidle/cpuidle-qcom-spm.c"; then
+    echo "reversing patch: archive/0006-v1-boot32-retention-cpuidle.patch"
+    (cd "$SRC" && patch -p1 -R -s < "$REPO/kernel/patches/archive/0006-v1-boot32-retention-cpuidle.patch")
+fi
+if ! grep -q "rainier_krait_wfi" "$SRC/drivers/cpuidle/cpuidle-qcom-spm.c"; then
+    echo "applying patch: 0006-rainier-qcom-spm-retention-cpuidle.patch"
+    (cd "$SRC" && patch -p1 -N -s < "$REPO/kernel/patches/0006-rainier-qcom-spm-retention-cpuidle.patch")
+else
+    echo "patch already applied: 0006-rainier-qcom-spm-retention-cpuidle.patch"
+fi
+
+if ! grep -q "RAINIER_L2_SCALE" "$SRC/arch/arm/mach-qcom/Kconfig"; then
+    echo "applying patch: 0007-rainier-krait-l2-scaling.patch"
+    (cd "$SRC" && tr -d '\r' < "$REPO/kernel/patches/0007-rainier-krait-l2-scaling.patch" | patch -p1 -N -s)
+else
+    echo "patch already applied: 0007-rainier-krait-l2-scaling.patch"
+fi
+
+if ! grep -q "RAINIER_SCLK" "$SRC/arch/arm/mach-qcom/Kconfig"; then
+    echo "applying patch: 0008-rainier-mpm-sclk-clocksource.patch"
+    (cd "$SRC" && tr -d '\r' < "$REPO/kernel/patches/0008-rainier-mpm-sclk-clocksource.patch" | patch -p1 -N -s)
+else
+    echo "patch already applied: 0008-rainier-mpm-sclk-clocksource.patch"
+fi
+
+# The display driver is maintained in the repo (kernel/rainier_fb.c).
+tr -d '\r' < "$REPO/kernel/rainier_fb.c" > "$CACHE/rainier_fb.c.new"
+cmp -s "$CACHE/rainier_fb.c.new" "$SRC/arch/arm/mach-qcom/rainier_fb.c" || cp "$CACHE/rainier_fb.c.new" "$SRC/arch/arm/mach-qcom/rainier_fb.c"
+
+
+# Strip CRs (Windows checkouts) so Kconfig sees clean values.
+tr -d '\r' < "$REPO/kernel/config/rainier-sysadmin.fragment" > "$CACHE/merge-sysadmin.fragment"
+# Embed the local SSH-rescue initramfs (Boot #29+), if it exists. Its /init
+# is versioned in the repo (initramfs-ssh/init); busybox stays local.
+if [[ -d "$CACHE/initramfs-ssh" ]]; then
+    tr -d '\r' < "$REPO/initramfs-ssh/init" > "$CACHE/initramfs-ssh/init"
+    chmod 0755 "$CACHE/initramfs-ssh/init"
+    echo "CONFIG_INITRAMFS_SOURCE=\"$CACHE/initramfs-ssh\"" >> "$CACHE/merge-sysadmin.fragment"
+fi
 export ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf-
 
 (cd "$SRC" && scripts/kconfig/merge_config.sh -O "$OUT" -m arch/arm/configs/qcom_defconfig "$CACHE/merge-sysadmin.fragment")
@@ -37,14 +78,14 @@ for sym in \
     CONFIG_QCOM_WDT CONFIG_RAINIER_WDT_TAKEOVER CONFIG_RAINIER_TFT_WDT \
     CONFIG_ARM_APPENDED_DTB CONFIG_ARM_ATAG_DTB_COMPAT \
     CONFIG_USB_CHIPIDEA CONFIG_USB_CHIPIDEA_UDC CONFIG_USB_CHIPIDEA_MSM CONFIG_PHY_QCOM_USB_HS \
-    CONFIG_USB_G_NCM CONFIG_USB_CONFIGFS_RNDIS CONFIG_USB_CONFIGFS_ECM \
+    CONFIG_USB_CONFIGFS_NCM CONFIG_USB_CONFIGFS_RNDIS CONFIG_USB_CONFIGFS_ECM \
     CONFIG_MMC_ARMMMCI CONFIG_MMC_QCOM_DML \
     CONFIG_TUN CONFIG_IPV6 CONFIG_NETFILTER \
     CONFIG_CFG80211 CONFIG_BRCMFMAC CONFIG_BRCMFMAC_SDIO \
     CONFIG_KEYBOARD_PMIC8XXX \
     CONFIG_FB_SIMPLE CONFIG_DRM_FBDEV_EMULATION \
     CONFIG_PSTORE CONFIG_PSTORE_CONSOLE CONFIG_PSTORE_RAM CONFIG_PSTORE_PMSG \
-    CONFIG_MFD_PM8XXX CONFIG_CRYPTO_SHA256; do
+    CONFIG_MFD_PM8XXX CONFIG_CRYPTO_SHA256 CONFIG_RAINIER_L2_SCALE CONFIG_RAINIER_SCLK; do
     if ! grep -E "^${sym}=" "$OUT/.config"; then
         echo "MISSING: $sym"
         missing=1

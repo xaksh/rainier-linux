@@ -1,0 +1,94 @@
+#!/bin/busybox sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+/bin/busybox --install -s /bin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /run /tmp /mnt
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+
+# USB NCM gadget via configfs (Boot #35). The legacy built-in g_ncm could be
+# re-attached to the UDC only once after an msm_hsusb unbind, which blocked
+# USB auto-off on battery. A configfs gadget keeps usb0 registered and is
+# re-attached with: echo <udc> > /sys/kernel/config/usb_gadget/rainier/UDC
+# Same NetChip VID/PID as legacy g_ncm, so the host keeps its adapter setup.
+ip link set lo up
+ip addr add 127.0.0.1/8 dev lo 2>/dev/null || true
+echo "rainier-init: configfs NCM gadget" > /dev/kmsg
+mount -t configfs configfs /sys/kernel/config 2>/dev/null
+G=/sys/kernel/config/usb_gadget/rainier
+if mkdir -p "$G" 2>/dev/null; then
+    echo 0x0525 > "$G/idVendor"
+    echo 0xa4a1 > "$G/idProduct"
+    echo 0x0200 > "$G/bcdUSB"
+    # CDC device class (like legacy g_ncm): Windows binds UsbNcm to the
+    # device itself instead of a "USB Composite Device" child.
+    echo 0x02 > "$G/bDeviceClass"
+    mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/ncm.usb0"
+    echo "Rainier" > "$G/strings/0x409/manufacturer"
+    echo "Q5 NCM" > "$G/strings/0x409/product"
+    echo "NCM" > "$G/configs/c.1/strings/0x409/configuration"
+    echo 500 > "$G/configs/c.1/MaxPower"
+    ln -s "$G/functions/ncm.usb0" "$G/configs/c.1/" 2>/dev/null
+    for i in 1 2 3 4 5; do
+        UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+        [ -n "$UDC" ] && break
+        sleep 1
+    done
+    if [ -n "$UDC" ] && echo "$UDC" > "$G/UDC"; then
+        echo "rainier-init: gadget bound to $UDC" > /dev/kmsg
+    else
+        echo "rainier-init: gadget bind FAILED (udc='$UDC')" > /dev/kmsg
+    fi
+fi
+echo "rainier-init: bringing up usb0 at 172.16.42.1/24" > /dev/kmsg
+for i in 1 2 3 4 5; do
+    if ip link show usb0 >/dev/null 2>&1; then
+        ip link set usb0 up
+        ip addr add 172.16.42.1/24 dev usb0 2>/dev/null || true
+        echo "rainier-init: usb0 UP 172.16.42.1/24" > /dev/kmsg
+        break
+    fi
+    sleep 1
+done
+
+echo "rainier-init: waiting for /dev/mmcblk0p2 (rw)" > /dev/kmsg
+for i in 1 2 3 4 5; do
+    if [ -b /dev/mmcblk0p2 ]; then
+        if mount -t ext4 -o rw /dev/mmcblk0p2 /mnt; then
+            echo "rainier-init: mounted /dev/mmcblk0p2 rw OK" > /dev/kmsg
+            break
+        fi
+    fi
+    sleep 1
+done
+
+if [ -x /mnt/usr/sbin/sshd ]; then
+    mount --bind /proc /mnt/proc
+    mount --bind /sys /mnt/sys
+    # configfs is a submount of /sys; a plain bind does not carry it.
+    mount -t configfs configfs /mnt/sys/kernel/config 2>/dev/null
+    mount --bind /dev /mnt/dev
+    mount --bind /dev/pts /mnt/dev/pts
+    mount -t tmpfs tmpfs /mnt/tmp
+    mount -t tmpfs tmpfs /mnt/run
+    mkdir -p /mnt/run/sshd
+    echo "rainier-init: ensuring SSH host keys and starting sshd + tty1 console" > /dev/kmsg
+    chroot /mnt /usr/bin/ssh-keygen -A >/dev/kmsg 2>&1 || true
+    # Disarm 100s boot timeout now that sshd is about to listen
+    if [ -w /sys/module/rainier_tft/parameters/max_s ]; then
+        echo 0 > /sys/module/rainier_tft/parameters/max_s
+    fi
+    # Live root console on 720x720 fbcon (tty1) for the 35-key Q5 keyboard
+    if [ -c /mnt/dev/tty1 ]; then
+        setsid sh -c 'while true; do chroot /mnt /bin/bash -l < /dev/tty1 > /dev/tty1 2>&1; sleep 1; done' </dev/null >/dev/null 2>&1 &
+    fi
+    echo "rainier-init: sshd READY on 172.16.42.1:22" > /dev/kmsg
+    exec chroot /mnt /usr/sbin/sshd -D -e
+fi
+
+echo "rainier-init: fallback shell (sshd not found)" > /dev/kmsg
+exec /bin/busybox sh

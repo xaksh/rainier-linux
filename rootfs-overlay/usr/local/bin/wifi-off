@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Rainier: take Wi-Fi down to save power (about 180 mW measured, Phase 1).
+# Used by q5-pwrkeyd after 5 min of pocket sleep; wifi-up brings it back.
+# A clean link-down does not print the brcmfmac halt line, so wifi-watchdog
+# leaves it alone.
+pkill -x dhcpcd 2>/dev/null
+pkill -x wpa_supplicant 2>/dev/null
+sleep 1
+ip link set wlan0 down 2>/dev/null
+echo "$(date '+%F %T') wifi-off" >> /run/wifi-watchdog.log

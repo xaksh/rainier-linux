@@ -30,7 +30,7 @@ Every human or AI agent working in this repository **MUST** obey these rules wit
 | **Linux RAM Banks** | `0x90000000..0xBF0FFFFF` (753 MiB) and `0xC0000000..0xFFFFFFFF` (1024 MiB) — strictly excludes TZ (`0x8f700000`), Q6/LPASS, EFS, and BB10 preservedmem (`0xbf1f7000..0xbfff6fff`) |
 | **Preserved Memory** | `bb2droid_trace` @ `0xbfefb000` (512 KiB; `ramoops` at `0xbff3b000`, 256 KiB); `bb2droid_park` @ `0xbff7b000` (4 KiB, CPU1 park stub + `Q20Z` TZ block at `+0x400`) |
 | **External microSD** | `SDCC3` (`0x12180000`, PIO mode, `L6=2.95V`, `L7=1.80V`) |
-| **Wi-Fi** | BCM4334 on `SDCC4` (`0x121c0000`, 48 MHz High-Speed, `assigned-clock-rates = <24000000>`, `WL_REG_ON = GPIO 79`, `host-wake = GPIO 42`) |
+| **Wi-Fi** | BCM4334 on `SDCC4` (`0x121c0000`, PIO, 24 MHz; sustained bulk traffic can still halt brcmfmac (OPEN, Boot #36), `WL_REG_ON = GPIO 79`, `host-wake = GPIO 42`) |
 | **Display** | 720×720 60 Hz (`MDP4` SPI 75 + `DSI1` SPI 82, `LDO10=2.85V`, `LDO17=1.80V`, `LDO2=1.20V`) |
 | **Keyboard** | 5×7 matrix on `pm8921_keypad` (`KEY_LEFTSHIFT` & `KEY_RIGHTSHIFT` corrected in DTS) + Power key on `/dev/input/event1` |
 | **Battery Gauge** | `MAX17047/50` at `0x36` on `GSBI3` I2C (`gpio16`/`gpio17`, `assigned-clock-rates = <15060000>` required to wake BB10-gated RCG) |
@@ -41,7 +41,7 @@ Every human or AI agent working in this repository **MUST** obey these rules wit
 
 - **CRITICAL (`pathtrust`):** On BB10, **ALWAYS** run `/proc/boot/pathtrust "!/tmp/rainier-diag/<binary>"` on newly uploaded binaries **BEFORE** executing them. Executing first causes QNX to cache `Operation not permitted` for that path until copied to a fresh filename.
 - **Fresh `tzwdt.state`:** Export via `tzwdt-state export /tmp/rainier-diag/tzwdt.state` and verify `token=MATCH` with `left_s > 60` before invoking `handoff-loader`.
-- **Screen + microSD wake:** Send `wakeupDevice` to `/pps/system/navigator/control` and run a brief `dd if=/dev/emmc/sd0 of=/dev/null` read immediately before `handoff-loader` so display rails and SDCC3 rails are active at handoff.
+- **Screen + microSD wake:** Ask the user to **tap the Power button on BB10** right before `handoff-loader` (VERIFIED: `msg::wakeupDevice` to `/pps/system/navigator/control` does NOT re-light the panel/LM3585 once BB10 has powered them off), and run a brief `dd if=/dev/emmc/sd0 of=/dev/null` read immediately before `handoff-loader` so display rails and SDCC3 rails are active at handoff.
 - **Post-mortem crash logs (`ramoops`):** After any freeze or panic, reboot back to BB10 and dump `0xbff57000` via `pmem-object read pa:bff57000:6000 ...` *before* launching another handoff.
 
 ---

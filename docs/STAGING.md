@@ -47,12 +47,10 @@ ssh bbq5 "chmod +x /tmp/rainier-diag/pmem-object /tmp/rainier-diag/tzwdt-state /
 
 ## 4. Launch Linux (RAM-Only Handoff)
 
-Wake the display via BB10's PPS navigator control and spin up the microSD rail (`SDCC3`) immediately before `handoff-loader`:
+**Tap the Power button on the handset** so BB10 lights the panel (the PPS `msg::wakeupDevice` message does not re-power the panel/LM3585 once BB10 has turned them off), then spin up the microSD rail (`SDCC3`) immediately before `handoff-loader`:
 
 ```bash
-ssh bbq5 'printf "msg::wakeupDevice\nid::rainier\n" >> /pps/system/navigator/control 2>/dev/null; \
-  sleep 1; \
-  (dd if=/dev/emmc/sd0 of=/dev/null bs=65536 count=4096 >/dev/null 2>&1 &) && \
+ssh bbq5 '(dd if=/dev/emmc/sd0 of=/dev/null bs=65536 count=4096 >/dev/null 2>&1 &) && \
   sleep 1 && \
   /tmp/rainier-diag/handoff-loader handoff \
     --min-left-s 60 \

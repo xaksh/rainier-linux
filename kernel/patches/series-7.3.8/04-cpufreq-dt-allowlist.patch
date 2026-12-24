@@ -1,0 +1,12 @@
+cpufreq: dt-platdev: allow the Rainier board.
+
+--- a/drivers/cpufreq/cpufreq-dt-platdev.c
++++ b/drivers/cpufreq/cpufreq-dt-platdev.c
+@@ -16,6 +16,7 @@
+  * platforms using "operating-points" (V1) property.
+  */
+ static const struct of_device_id allowlist[] __initconst = {
++	{ .compatible = "blackberry,rainier", },
+ 	{ .compatible = "allwinner,sun4i-a10", },
+ 	{ .compatible = "allwinner,sun5i-a10s", },
+ 	{ .compatible = "allwinner,sun5i-a13", },

@@ -1,0 +1,45 @@
+Add CONFIG_RAINIER_AUDIO_DSP to the mach-qcom Kconfig and Makefile.
+
+The Q5 internal audio path (WCD9310 codec over SLIMbus) is being brought
+up stage by stage.  M1.2c-3 is the DSP-adoption spike:
+arch/arm/mach-qcom/rainier_audio_dsp.c (maintained in the repo as
+kernel/rainier_audio_dsp.c) adopts the shared-memory SMD channel
+apr_audio_svc that BB10's audio stack left open through the handoff,
+asks the Q6 audio DSP's CORE service for its version over APR and
+prints the answer.  It never loads or restarts the DSP, never writes
+the SMSM state the modem watches and never touches the modem; it is
+read-mostly and stops on any framing doubt.  This patch adds the build
+wiring for that file.  Built-in (bool): gated by a __setup boot option
+(rainier.audio=dsp) and runs at late_initcall.  Say N for any normal
+build.
+--- a/arch/arm/mach-qcom/Kconfig
++++ b/arch/arm/mach-qcom/Kconfig
+@@ -105,4 +105,18 @@
+ 	  reset and the enumeration are M1.2b.  A bring-up aid; say N for any
+ 	  normal build.
+ 
++config RAINIER_AUDIO_DSP
++	bool "Rainier (BlackBerry Q5) Q6 audio-DSP adoption spike"
++	depends on ARCH_QCOM
++	help
++	  M1.2c-3 DSP-adoption spike for the Q5 internal audio path.  With
++	  the boot option rainier.audio=dsp it adopts the shared-memory SMD
++	  channel apr_audio_svc that BB10's audio stack left open, asks the
++	  Q6 audio DSP's CORE service for its version over APR and prints
++	  the answer.  It never loads or restarts the DSP, never writes the
++	  SMSM state the modem watches and never touches the modem; it is
++	  read-mostly and stops permanently on any framing doubt.  A
++	  reconstruction of bb2droid's lost apr_tal_q20 transport; say N
++	  for any normal build.
++
+ endif
+--- a/arch/arm/mach-qcom/Makefile
++++ b/arch/arm/mach-qcom/Makefile
+@@ -8,6 +8,7 @@
+ obj-$(CONFIG_RAINIER_GPU) += rainier_gpu.o
+ obj-$(CONFIG_RAINIER_AUDIO_STATE) += rainier_audio_state.o
+ obj-$(CONFIG_RAINIER_SLIMBUS) += rainier_slimbus.o
++obj-$(CONFIG_RAINIER_AUDIO_DSP) += rainier_audio_dsp.o
+ obj-$(CONFIG_SMP) += rainier_smp.o rainier_headsmp.o
+ obj-$(CONFIG_RAINIER_L2_SCALE) += rainier_l2_scale.o
+ obj-$(CONFIG_RAINIER_SCLK) += rainier_sclk.o

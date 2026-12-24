@@ -141,3 +141,107 @@ CONFIG_DEFAULT_HUNG_TASK_TIMEOUT=120
 # Boot #35: Krait L2 clock follows the CPUs (drivers/soc/qcom/rainier-l2-scale.c)
 CONFIG_RAINIER_L2_SCALE=y
 CONFIG_RAINIER_SCLK=y
+
+# Stage A GPU: GFX3D (Adreno 225) hand-off power/reset bring-up.  BB10 hands
+# over with the power domain off+clamped and resets asserted; mainline mmcc
+# has no footswitch model, so rainier_gpu (arch/arm/mach-qcom/rainier_gpu.c,
+# from kernel/rainier_gpu.c) replays bb2droid's proven sequence at boot.
+CONFIG_RAINIER_GPU=y
+
+# Internal audio M1.1: read-only audio hardware state probe.  With the boot
+# option rainier.audio=state it logs the GCC PLL4 vote + SLIMbus XO source,
+# TLMM 59-62 + the SLIMbus pad slew, and the codec rails / reset-amplifier
+# GPIOs over SSBI; it writes nothing.  The LPASS blocks (the LCC clock tree
+# and the SLIMbus manager) are not read here - BB10 leaves the framer
+# clock-gated; rainier_slimbus (M1.2a) brings the clocks up and reads them.
+# A bring-up aid ahead of the SLIMbus manager controller (M1.2b); from
+# kernel/rainier_audio_state.c.
+CONFIG_RAINIER_AUDIO_STATE=y
+
+# Internal audio M1.2: LPASS clock + SLIMbus framer/manager bring-up.  With
+# rainier.slimbus=clocks it votes PLL4 (BB_PLL_ENA_SC0 bit 4), programs the
+# SLIMbus core clock to 24.576 MHz when found off, wakes the framer (FRM_WAKEUP)
+# and reads the LCC clock tree + the SLIMbus manager.  With
+# rainier.slimbus=probe it does that, then the manager set-up, the codec reset
+# pulse (PM GPIO 34) and a poll of the received-message queue for the WCD9310 /
+# DSP-satellite present reports.  The slimbus-core registration + codec port are
+# M1.2c.  Replays bb2droid's device-verified Q20/MSM8960 sequence (patches
+# 0065/0066/0082/0087); from kernel/rainier_slimbus.c.
+CONFIG_RAINIER_SLIMBUS=y
+
+# Internal audio M1.2c: the MSM8960 SLIMbus manager controller for the mainline
+# drivers/slimbus core.  CONFIG_SLIMBUS enables the core (enumeration, messaging,
+# scheduling); CONFIG_RAINIER_SLIM_CTRL (kernel/rainier_slim_ctrl.c, built into
+# drivers/slimbus/ because the controller API is in the private slimbus.h) is the
+# MSM8960 controller that registers the manager with it.  With
+# rainier.slimbus=ctrl it brings the LPASS clocks up, sets the manager up, wakes
+# the framer, resets the codec and turns each REPORT_PRESENT into
+# slim_device_report_present(), so the core assigns the WCD9310 a logical address
+# (M1.2c-1); targeted register reads are M1.2c-2.
+CONFIG_SLIMBUS=y
+CONFIG_RAINIER_SLIM_CTRL=y
+
+# Internal audio M1.2c-3: the Q6 audio-DSP adoption spike.  With the boot option
+# rainier.audio=dsp it adopts the shared-memory SMD channel apr_audio_svc that
+# BB10's audio stack left open through the handoff, asks the Q6 audio DSP's CORE
+# service for its version over APR and prints the answer.  It never loads or
+# restarts the DSP, never writes the SMSM state the modem watches and never
+# touches the modem; it is read-mostly and stops permanently on any framing
+# doubt.  A reconstruction of bb2droid's lost apr_tal_q20 transport, proving the
+# 3.4->7.3.8 backport is tractable before the codec driver (M1.2c-4); from
+# kernel/rainier_audio_dsp.c.
+CONFIG_RAINIER_AUDIO_DSP=y
+
+# Internal audio M1.2c-4: the WCD9310 (Tabla) codec driver.  Binds to the
+# WCD9310 that rainier_slim_ctrl (M1.2c-1) enumerates on the SLIMbus as a
+# slim_driver client, exposes its registers through a regmap that folds the CAF
+# WCD9XXX_REGISTER_START_OFFSET (0x800) into every value-element address, and
+# registers it as an ASoC component.  Probes + reads the chip id; DAPM,
+# controls and the audio DAI are later milestones.  From
+# kernel/rainier_wcd9310.c.
+CONFIG_RAINIER_WCD9310=y
+
+# Internal audio M1.2c-5a-ii: the persistent APR transport + APR core +
+# q6core.  With the boot option rainier.audio=apr it adopts the apr_audio_svc
+# SMD channel BB10 left open to the Q6 audio DSP (kernel/rainier_apr_tal.c -
+# a port of bb2droid's Q20-verified apr_tal_q20.c carrying the Q5-verified
+# mechanics of the M1.2c-3 spike) and asks the DSP's CORE service for its
+# version through the backported 3.4 APR core (kernel/rainier_apr.c,
+# rainier_apr_v1.c, rainier_q6core.c; kernel/rainier_audio_apr.c runs the
+# proof).  The RX pump is a 10 ms kthread because the Q5 mainline DTS does
+# not wire the LPASS IRQ bb2droid used (LPASS_SCSS_GP_HIGH_IRQ); M1.2c-5c
+# replaces it with the GIC IRQ.  M1.2c-5b's q6asm/q6afe/q6adm clients ride
+# the same apr_register()/apr_send_pkt() path.
+CONFIG_RAINIER_APR=y
+
+# Internal audio M1.2c-5b: the Q6 audio DSP's service clients - q6asm (ASM,
+# the audio stream client), q6afe (AFE, the front-end port manager), q6adm
+# (ADM, the device/routing manager) and rtac (the Real-Time Audio Client
+# glue q6asm/q6adm call unconditionally).  Ported from the same
+# LineageOS msm8x60 commit bb2droid's Q20 kernel builds on, with bb2droid
+# patch 0080's coherent stream buffers - adapted to this kernel's DMA API
+# (alloc_pages + ioremap uncached; see the helper in kernel/rainier_q6asm.c)
+# - and an ACDB stand-in (kernel/rainier_audio_acdb.h: no calibration data
+# on this board, the runtime state bb2droid's Q20 speaker card runs with).
+# CONFIG_RTAC is CAF's hidden bool gating rtac.c's real implementation,
+# defined by kernel/patches/0015.  Everything builds under
+# CONFIG_RAINIER_APR; the rainier.audio=apr proof run registers the
+# ASM/AFE/ADM services and exercises one DSP round trip through each.
+CONFIG_RTAC=y
+
+# The mainline APRv2/GPR bus (drivers/soc/qcom/apr.c, "default m if
+# ARCH_QCOM") is for APRv2 glink-based SoCs - the Q5's Q6 is APRv1 over
+# legacy SMD, and the backported stack above exports the same apr_send_pkt()
+# name.  Nothing in this config uses it (SND_SOC_QCOM is off), so turning it
+# off removes a dead module and the symbol ambiguity.
+# CONFIG_QCOM_APR is not set
+
+# M1.2c-5c/5d: the Q5 internal speaker card - the machine driver
+# (rainier_q20_classic), the Q6 SLIMBUS_0_RX back-end DAI + osr_clk provider
+# (rainier_q6_dai), the back-end routing component (rainier_pcm_routing) and
+# the MultiMedia1 front-end PCM (rainier_pcm_dsp), built in
+# arch/arm/mach-qcom/ next to the 5a/5b stack.  The card's DAI links bind the
+# WCD9310 codec component (M1.2c-4) and the DSP's adopted apr_audio_svc
+# channel (M1.2c-5b); the SLIMbus channel machinery + the DSP satellite
+# protocol live in rainier_slim_ctrl (M1.2c-5d).
+CONFIG_RAINIER_CARD=y

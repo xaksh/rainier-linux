@@ -1,0 +1,16 @@
+Label the MMCC clock-controller node in the MSM8960 SoC device tree.
+
+The upstream qcom-msm8960.dtsi leaves clock-controller@4000000 (the MMCC
+multimedia clock controller) unlabeled, because no in-tree board references
+it. The Rainier DTS adds an Adreno 225 (a2xx) GPU render node whose clocks
+must be referenced as <&mmcc GFX3D_CLK> and friends. Add the 'mmcc' label so
+the board device tree can phandle it. No functional change to the SoC
+description itself.
+
+--- a/arch/arm/boot/dts/qcom/qcom-msm8960.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8960.dtsi
+@@ -393,3 +393,3 @@
+-		clock-controller@4000000 {
++		mmcc: clock-controller@4000000 {
+ 			compatible = "qcom,mmcc-msm8960";
+ 			reg = <0x4000000 0x1000>;

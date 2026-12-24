@@ -24,6 +24,7 @@
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/clock/qcom,mmcc-msm8960.h>
 #include "qcom-msm8960.dtsi"
 #include "pm8921.dtsi"
 
@@ -45,7 +46,7 @@
 		 *   - root=/dev/mmcblk0p2 rootwait: direct microSD rootfs (no initramfs LABEL dependency)
 		 *   - rainier.tft=pet: pet PM8922 0x2B1 every 20 s for full 8-10 min TZ runway
 		 */
-		bootargs = "rainier_smp=boot clk_ignore_unused pd_ignore_unused root=/dev/mmcblk0p2 rootwait rw rainier.tft=off q20_park=0xbff7b000 q20_fb=video console=tty0 quiet loglevel=3 brcmfmac.roamoff=1";
+		bootargs = "rainier_smp=boot clk_ignore_unused pd_ignore_unused root=/dev/mmcblk0p2 rootwait rw rainier.tft=off rainier.audio=state rainier.slimbus=ctrl q20_park=0xbff7b000 q20_fb=video console=tty0 quiet loglevel=3 brcmfmac.roamoff=1";
 	};
 
 	/* Release CPU1 from handoff-loader's park stub (no TZ/SAW/ACC writes) */
@@ -135,6 +136,20 @@
 		opp-1242000000 {
 			opp-hz = /bits/ 64 <1242000000>;
 			opp-microvolt = <1225000>;
+		};
+	};
+
+	/*
+	 * Adreno 225 GPU OPP table: 128 MHz is the highest rate gfx3d_clk reaches
+	 * from PLL8 alone (mmcc-msm8960 F_MN(128000000, P_PLL8, 1, 3); bb2droid
+	 * patch 0034). 200 MHz would need PLL2 + a higher VDD_DIG corner — never.
+	 * No opp-microvolt: the GPU shares VDD_DIG, so no PMIC regulator write.
+	 */
+	gpu_opp_table: gpu-opp-table {
+		compatible = "operating-points-v2";
+
+		opp-128000000 {
+			opp-hz = /bits/ 64 <128000000>;
 		};
 	};
 
@@ -253,6 +268,31 @@
 };
 
 &soc {
+	/* --- Stage A: Adreno 225 GPU — render node only; display stays on rainier_fb --- */
+	gpu: gpu@4300000 {
+		compatible = "qcom,adreno-225.6", "qcom,adreno";
+		reg = <0x04300000 0x20000>;
+		reg-names = "kgsl_3d0_reg_memory";
+		interrupts = <GIC_SPI 80 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "kgsl_3d0_irq";
+		operating-points-v2 = <&gpu_opp_table>;
+		clock-names = "core", "iface", "mem", "mem_iface";
+		/*
+		 * "mem" is GMEM_AXI_CLK (MAXI_EN 0x018 b24), NOT GFX3D_AXI_CLK:
+		 * the latter's enable register (0x0244 b25) is read-only on
+		 * non-AB MSM8960 (bb2droid: "8064/8960AB only. Read only") and
+		 * made the clk framework WARN "status stuck at 'on'" on every
+		 * GPU suspend.  gmem_axi is the GPU's AXI fabric clock on this
+		 * chip (halt VEC_E 0x01d8 b6).
+		 */
+		clocks = <&mmcc GFX3D_CLK>,
+			 <&mmcc GFX3D_AHB_CLK>,
+			 <&mmcc GMEM_AXI_CLK>,
+			 <&mmcc MMSS_IMEM_AHB_CLK>;
+		/* No iommu@ node: a2xx translates via its internal MH_MMU (a2xx_gpummu). */
+		status = "okay";
+	};
+
 	/* --- Stage 2: BCM4334 Bluetooth 4-wire UART on GSBI6 (0x16540000, SPI 156) --- */
 	gsbi6: gsbi@16500000 {
 		compatible = "qcom,gsbi-v1.0.0";

@@ -1,0 +1,13 @@
+dts: msm8960: label the mmcc node for the Rainier GPU node.
+
+--- a/arch/arm/boot/dts/qcom/qcom-msm8960.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8960.dtsi
+@@ -390,7 +390,7 @@
+ 			};
+ 		};
+ 
+-		clock-controller@4000000 {
++		mmcc: clock-controller@4000000 {
+ 			compatible = "qcom,mmcc-msm8960";
+ 			reg = <0x4000000 0x1000>;
+ 			#clock-cells = <1>;

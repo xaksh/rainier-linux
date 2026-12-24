@@ -6,57 +6,13 @@ export PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C TZ=UTC
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/rainier-linux"
-SRC="$CACHE/linux-7.3.8"
-OUT="$CACHE/rainier-kernel-sysadmin-7.3.8"
+OUT="$CACHE/rainier-kernel-7.3.8"
 IMAGES="$REPO/artifacts/rainier-sysadmin"
 mkdir -p "$OUT" "$IMAGES"
 
-# Apply out-of-tree patches idempotently (0001 AP WDT, 0002 PM8922 TFT WDT)
-if ! grep -q "RAINIER_WDT_TAKEOVER" "$SRC/arch/arm/mach-qcom/Kconfig"; then
-    echo "applying patch: 0001-rainier-ap-watchdog-takeover.patch"
-    (cd "$SRC" && patch -p1 -N -s < "$REPO/kernel/patches/0001-rainier-ap-watchdog-takeover.patch")
-else
-    echo "patch already applied: 0001-rainier-ap-watchdog-takeover.patch"
-fi
-if ! grep -q "RAINIER_TFT_WDT" "$SRC/arch/arm/mach-qcom/Kconfig"; then
-    echo "applying patch: 0002-rainier-pm8922-tft-watchdog.patch"
-    (cd "$SRC" && patch -p1 -N -s < "$REPO/kernel/patches/0002-rainier-pm8922-tft-watchdog.patch")
-else
-    echo "patch already applied: 0002-rainier-pm8922-tft-watchdog.patch"
-fi
-
-# 0006 v2: Krait WFI fixup (CPMR bit 17 around WFI) + default-off SAW2 retention.
-# Boot #32's v1 is reversed first if the cached tree still carries it.
-if grep -q "spm_enter_ret_state" "$SRC/drivers/cpuidle/cpuidle-qcom-spm.c" && \
-   ! grep -q "rainier_krait_wfi" "$SRC/drivers/cpuidle/cpuidle-qcom-spm.c"; then
-    echo "reversing patch: archive/0006-v1-boot32-retention-cpuidle.patch"
-    (cd "$SRC" && patch -p1 -R -s < "$REPO/kernel/patches/archive/0006-v1-boot32-retention-cpuidle.patch")
-fi
-if ! grep -q "rainier_krait_wfi" "$SRC/drivers/cpuidle/cpuidle-qcom-spm.c"; then
-    echo "applying patch: 0006-rainier-qcom-spm-retention-cpuidle.patch"
-    (cd "$SRC" && patch -p1 -N -s < "$REPO/kernel/patches/0006-rainier-qcom-spm-retention-cpuidle.patch")
-else
-    echo "patch already applied: 0006-rainier-qcom-spm-retention-cpuidle.patch"
-fi
-
-if ! grep -q "RAINIER_L2_SCALE" "$SRC/arch/arm/mach-qcom/Kconfig"; then
-    echo "applying patch: 0007-rainier-krait-l2-scaling.patch"
-    (cd "$SRC" && tr -d '\r' < "$REPO/kernel/patches/0007-rainier-krait-l2-scaling.patch" | patch -p1 -N -s)
-else
-    echo "patch already applied: 0007-rainier-krait-l2-scaling.patch"
-fi
-
-if ! grep -q "RAINIER_SCLK" "$SRC/arch/arm/mach-qcom/Kconfig"; then
-    echo "applying patch: 0008-rainier-mpm-sclk-clocksource.patch"
-    (cd "$SRC" && tr -d '\r' < "$REPO/kernel/patches/0008-rainier-mpm-sclk-clocksource.patch" | patch -p1 -N -s)
-else
-    echo "patch already applied: 0008-rainier-mpm-sclk-clocksource.patch"
-fi
-
-# The display driver is maintained in the repo (kernel/rainier_fb.c).
-tr -d '\r' < "$REPO/kernel/rainier_fb.c" > "$CACHE/rainier_fb.c.new"
-cmp -s "$CACHE/rainier_fb.c.new" "$SRC/arch/arm/mach-qcom/rainier_fb.c" || cp "$CACHE/rainier_fb.c.new" "$SRC/arch/arm/mach-qcom/rainier_fb.c"
-
+# The source tree comes from the repository alone (pinned tarball + patch
+# series + kernel/ sources); see prepare-kernel-tree.sh.
+SRC=$(bash "$REPO/scripts/prepare-kernel-tree.sh" | tail -n1)
 
 # Strip CRs (Windows checkouts) so Kconfig sees clean values.
 tr -d '\r' < "$REPO/kernel/config/rainier-sysadmin.fragment" > "$CACHE/merge-sysadmin.fragment"
@@ -85,12 +41,22 @@ for sym in \
     CONFIG_KEYBOARD_PMIC8XXX \
     CONFIG_FB_SIMPLE CONFIG_DRM_FBDEV_EMULATION \
     CONFIG_PSTORE CONFIG_PSTORE_CONSOLE CONFIG_PSTORE_RAM CONFIG_PSTORE_PMSG \
-    CONFIG_MFD_PM8XXX CONFIG_CRYPTO_SHA256 CONFIG_RAINIER_L2_SCALE CONFIG_RAINIER_SCLK; do
+    CONFIG_MFD_PM8XXX CONFIG_CRYPTO_SHA256 CONFIG_RAINIER_L2_SCALE CONFIG_RAINIER_SCLK \
+    CONFIG_RAINIER_GPU CONFIG_RAINIER_AUDIO_STATE CONFIG_RAINIER_SLIMBUS \
+    CONFIG_SLIMBUS CONFIG_RAINIER_SLIM_CTRL CONFIG_RAINIER_AUDIO_DSP \
+    CONFIG_RAINIER_WCD9310 CONFIG_RAINIER_APR CONFIG_RTAC CONFIG_RAINIER_CARD; do
     if ! grep -E "^${sym}=" "$OUT/.config"; then
         echo "MISSING: $sym"
         missing=1
     fi
 done
+# CONFIG_QCOM_APR must stay OFF: the mainline APRv2 module exports the same
+# apr_send_pkt() name the backported M1.2c-5a-ii stack defines, and nothing
+# in this config uses APRv2 (the Q5's Q6 is APRv1 over legacy SMD).
+if grep -qE "^CONFIG_QCOM_APR=" "$OUT/.config"; then
+    echo "ERROR: CONFIG_QCOM_APR must be off (symbol collision with the backported APR core)" >&2
+    missing=1
+fi
 if [[ "$missing" -ne 0 ]]; then
     echo "ERROR: one or more mandatory configs missing!" >&2
     exit 1

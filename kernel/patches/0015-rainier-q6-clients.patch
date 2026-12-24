@@ -1,0 +1,51 @@
+Add CONFIG_RTAC and the M1.2c-5b q6 audio service clients to the
+mach-qcom Kconfig/Makefile.
+
+M1.2c-5b backports the Q6 audio DSP's service clients - q6asm (ASM,
+the audio stream client), q6afe (AFE, the front-end port manager),
+q6adm (ADM, the device/routing manager) and rtac (the Real-Time Audio
+Client glue q6asm/q6adm call unconditionally) - from
+LineageOS/android_kernel_sony_msm8x60 @
+e52cfeafb72d86941552af50afeb21407fb96778, the same commit bb2droid's
+build.sh pins for its Q20 kernel, whose patches 0075/0078/0080 build
+the same files for the Classic.  They are maintained in the repo as
+kernel/rainier_q6asm.c, kernel/rainier_q6afe.c, kernel/rainier_q6adm.c
+and kernel/rainier_rtac.c (with their headers, incl. the ACDB
+stand-in) and build under the same CONFIG_RAINIER_APR gate as the
+M1.2c-5a-ii stack they ride.  Stream buffers come from coherent DMA
+memory in the shape of bb2droid patch 0080, adapted to this kernel's
+DMA API (see the helper in rainier_q6asm.c).
+
+config RTAC is new: the 3.4 clients call rtac_* unconditionally and
+rtac.c carries its real implementation under the #else of
+#ifndef CONFIG_RTAC (stub functions otherwise).  CAF defined the
+symbol in its own Kconfig; this kernel has no such symbol, so 0015
+defines it as a hidden bool, default y whenever RAINIER_APR is - the
+shape bb2droid's Q20 build runs (its patch 0078 keeps rtac.o in the
+build).
+
+Built-in (bool), like the rest of the audio stack: gated by
+rainier.audio=apr and driven by rainier_audio_apr.c's proof run.
+Say N for any normal build.
+--- a/arch/arm/mach-qcom/Kconfig
++++ b/arch/arm/mach-qcom/Kconfig
+@@ -138,5 +138,10 @@
+ 	  apr_send_pkt() path.  The M1.2c-3 spike
+ 	  (rainier.audio=dsp) stays as the verified fallback diagnostic.
+ 	  Say N for any normal build.
+ 
++config RTAC
++	bool
++	depends on RAINIER_APR
++	default y
++
+ endif
+--- a/arch/arm/mach-qcom/Makefile
++++ b/arch/arm/mach-qcom/Makefile
+@@ -10,5 +10,6 @@
+ obj-$(CONFIG_RAINIER_SLIMBUS) += rainier_slimbus.o
+ obj-$(CONFIG_RAINIER_AUDIO_DSP) += rainier_audio_dsp.o
+ obj-$(CONFIG_RAINIER_APR) += rainier_apr.o rainier_apr_v1.o rainier_apr_tal.o rainier_q6core.o rainier_audio_apr.o
++obj-$(CONFIG_RAINIER_APR) += rainier_q6asm.o rainier_q6afe.o rainier_q6adm.o rainier_rtac.o
+ obj-$(CONFIG_SMP) += rainier_smp.o rainier_headsmp.o
+ obj-$(CONFIG_RAINIER_L2_SCALE) += rainier_l2_scale.o

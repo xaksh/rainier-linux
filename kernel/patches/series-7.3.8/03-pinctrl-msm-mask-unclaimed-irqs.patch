@@ -1,0 +1,42 @@
+pinctrl: msm: mask TLMM interrupts BB10 left enabled and nobody claims.
+
+--- a/drivers/pinctrl/qcom/pinctrl-msm.c
++++ b/drivers/pinctrl/qcom/pinctrl-msm.c
+@@ -1386,6 +1386,37 @@
+ 		}
+ 	}
+ 
++	/*
++	 * Warm handoff from BB10 may leave TLMM GPIO interrupts enabled in
++	 * hardware for pins Linux has not claimed (not in enabled_irqs).
++	 * Mask and clear any such unclaimed pin instead of storming vector 1c.
++	 */
++	if (handled == 0) {
++		unsigned long flags;
++
++		for (i = 0; i < pctrl->chip.ngpio; i++) {
++			if (test_bit(i, pctrl->enabled_irqs))
++				continue;
++			g = &pctrl->soc->groups[i];
++			if (!g->intr_detection_width)
++				continue;
++			val = msm_readl_intr_status(pctrl, g);
++			if (val & BIT(g->intr_status_bit)) {
++				raw_spin_lock_irqsave(&pctrl->lock, flags);
++				val = msm_readl_intr_cfg(pctrl, g);
++				val &= ~(BIT(g->intr_enable_bit) |
++					 BIT(g->intr_raw_status_bit));
++				msm_writel_intr_cfg(val, pctrl, g);
++				val = msm_readl_intr_status(pctrl, g);
++				val &= ~BIT(g->intr_status_bit);
++				msm_writel_intr_status(val, pctrl, g);
++				raw_spin_unlock_irqrestore(&pctrl->lock, flags);
++				pr_warn_ratelimited("pinctrl-msm: masked unclaimed BB10 TLMM IRQ on gpio %d\n", i);
++				handled++;
++			}
++		}
++	}
++
+ 	/* No interrupts were flagged */
+ 	if (handled == 0)
+ 		handle_bad_irq(desc);

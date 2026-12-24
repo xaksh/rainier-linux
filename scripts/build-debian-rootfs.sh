@@ -7,7 +7,7 @@ set -euo pipefail
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C TZ=UTC
 
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/rainier-linux"
-MODROOT="${MODROOT:-$CACHE/rainier-kernel-sysadmin-7.3.8/modroot}"
+MODROOT="${MODROOT:-$CACHE/rainier-kernel-7.3.8/modroot}"
 FWDIR="${FWDIR:-/mnt/c/bb10/out/q5-firmware/brcm}"
 OUT="${OUT:-/mnt/c/bb10/out/rainier-sysadmin}"
 STAGE="${STAGE:-/var/tmp/rainier-debian-stage}"

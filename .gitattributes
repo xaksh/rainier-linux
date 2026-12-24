@@ -5,3 +5,5 @@
 *.lock text eol=lf
 Makefile text eol=lf
 *_defconfig text eol=lf
+*.patch text eol=lf
+series text eol=lf

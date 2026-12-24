@@ -1,0 +1,60 @@
+Add CONFIG_RAINIER_APR to the mach-qcom Kconfig and Makefile.
+
+The Q5 internal audio path (WCD9310 codec over SLIMbus) is being brought
+up stage by stage.  M1.2c-5a-ii is the persistent APR transport:
+arch/arm/mach-qcom/rainier_apr_tal.c (maintained in the repo as
+kernel/rainier_apr_tal.c) adopts the shared-memory SMD channel
+apr_audio_svc that BB10's audio stack left open through the handoff -
+a port of bb2droid's Q20-verified apr_tal_q20.c (patch 0074) carrying
+the Q5-verified mechanics of the M1.2c-3 spike (SMEM at 0x80000000,
+the APCS GCC kick at 0x02011000+0x8 BIT(15), the byte/word
+half-channel variants, the fHEAD protocol) - with a 10 ms RX-pump
+thread in place of bb2droid's LPASS_SCSS_GP_HIGH_IRQ, which the Q5
+mainline DTS does not wire yet (M1.2c-5c replaces it with the GIC
+IRQ).  On top of it sit the backported 3.4 APR core
+(rainier_apr.c, rainier_apr_v1.c) and the Q6 CORE service client
+(rainier_q6core.c, with bb2droid's flag-order fix and a payload-bounded
+service-table dump), and rainier_audio_apr.c runs the proof:
+rainier.audio=apr adopts the channel and asks the DSP's CORE service
+for its version through the real stack.  The DSP is never loaded,
+stopped or restarted; nothing is sent to the modem; no voice services;
+the stack stops permanently on any framing doubt.  M1.2c-5b's
+q6asm/q6afe/q6adm clients ride the same apr_register()/apr_send_pkt()
+path.  Built-in (bool): gated by a __setup boot option
+(rainier.audio=apr) and runs at late_initcall.  Say N for any normal
+build.
+--- a/arch/arm/mach-qcom/Kconfig
++++ b/arch/arm/mach-qcom/Kconfig
+@@ -119,4 +119,24 @@
+ 	  reconstruction of bb2droid's lost apr_tal_q20 transport; say N
+ 	  for any normal build.
+ 
++config RAINIER_APR
++	bool "Rainier (BlackBerry Q5) persistent APR transport + APR core"
++	depends on ARCH_QCOM
++	help
++	  M1.2c-5a-ii persistent APR transport for the Q5 internal audio
++	  path.  With the boot option rainier.audio=apr it adopts the
++	  shared-memory SMD channel apr_audio_svc that BB10 left open to
++	  the Q6 audio DSP (rainier_apr_tal.c, a port of bb2droid's
++	  Q20-verified apr_tal_q20.c carrying the Q5-verified mechanics
++	  of the M1.2c-3 spike), starts a 10 ms RX-pump thread in place
++	  of the unwired LPASS IRQ, and asks the DSP's CORE service for
++	  its version through the backported 3.4 APR core (rainier_apr.c,
++	  rainier_apr_v1.c, rainier_q6core.c).  It never loads or restarts
++	  the DSP, never writes the SMSM state the modem watches and never
++	  touches the modem; it stops permanently on any framing doubt.
++	  M1.2c-5b's q6asm/q6afe/q6adm clients ride the same
++	  apr_register()/apr_send_pkt() path.  The M1.2c-3 spike
++	  (rainier.audio=dsp) stays as the verified fallback diagnostic.
++	  Say N for any normal build.
++
+ endif
+--- a/arch/arm/mach-qcom/Makefile
++++ b/arch/arm/mach-qcom/Makefile
+@@ -10,4 +10,5 @@
+ obj-$(CONFIG_RAINIER_SLIMBUS) += rainier_slimbus.o
+ obj-$(CONFIG_RAINIER_AUDIO_DSP) += rainier_audio_dsp.o
++obj-$(CONFIG_RAINIER_APR) += rainier_apr.o rainier_apr_v1.o rainier_apr_tal.o rainier_q6core.o rainier_audio_apr.o
+ obj-$(CONFIG_SMP) += rainier_smp.o rainier_headsmp.o
+ obj-$(CONFIG_RAINIER_L2_SCALE) += rainier_l2_scale.o

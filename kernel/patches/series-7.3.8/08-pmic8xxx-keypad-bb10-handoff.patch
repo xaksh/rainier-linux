@@ -1,0 +1,127 @@
+input: pmic8xxx-keypad: take the keypad over from BB10 and poll it.
+
+--- a/drivers/input/keyboard/pmic8xxx-keypad.c
++++ b/drivers/input/keyboard/pmic8xxx-keypad.c
+@@ -11,6 +11,7 @@
+ #include <linux/bitops.h>
+ #include <linux/delay.h>
+ #include <linux/mutex.h>
++#include <linux/workqueue.h>
+ #include <linux/regmap.h>
+ #include <linux/of.h>
+ #include <linux/input/matrix_keypad.h>
+@@ -103,6 +104,7 @@
+ 	u16 stuckstate[PM8XXX_MAX_ROWS];
+ 
+ 	u8 ctrl_reg;
++	struct delayed_work poll_work;
+ };
+ 
+ static u8 pmic8xxx_col_state(struct pmic8xxx_kp *kp, u8 col)
+@@ -278,6 +280,7 @@
+ 	int rc;
+ 
+ 	switch (events) {
++	case 0x0:
+ 	case 0x1:
+ 		rc = pmic8xxx_kp_read_matrix(kp, new_state, NULL);
+ 		if (rc < 0)
+@@ -342,24 +345,51 @@
+ 	return IRQ_HANDLED;
+ }
+ 
+-static irqreturn_t pmic8xxx_kp_irq(int irq, void *data)
++
++static bool pmic8xxx_kp_any_pressed(struct pmic8xxx_kp *kp)
+ {
+-	struct pmic8xxx_kp *kp = data;
++	int row, max_rows = min_t(int, kp->num_rows, 5);
++	u16 mask = (1 << min_t(int, kp->num_cols, 7)) - 1;
++
++	for (row = 0; row < max_rows; row++) {
++		if ((~kp->keystate[row]) & mask)
++			return true;
++	}
++	return false;
++}
++
++static void pmic8xxx_kp_poll_work(struct work_struct *work)
++{
++	struct pmic8xxx_kp *kp = container_of(to_delayed_work(work),
++					      struct pmic8xxx_kp, poll_work);
+ 	unsigned int ctrl_val, events;
+ 	int rc;
+ 
+ 	rc = regmap_read(kp->regmap, KEYP_CTRL, &ctrl_val);
+ 	if (rc < 0) {
+ 		dev_err(kp->dev, "failed to read keyp_ctrl register\n");
+-		return IRQ_HANDLED;
++		return;
+ 	}
+ 
+ 	events = ctrl_val & KEYP_CTRL_EVNTS_MASK;
+-
+ 	rc = pmic8xxx_kp_scan_matrix(kp, events);
+ 	if (rc < 0)
+ 		dev_err(kp->dev, "failed to scan matrix\n");
+ 
++	if (pmic8xxx_kp_any_pressed(kp))
++		queue_delayed_work(system_dfl_wq, &kp->poll_work, msecs_to_jiffies(20));
++}
++
++static irqreturn_t pmic8xxx_kp_irq(int irq, void *data)
++{
++	struct pmic8xxx_kp *kp = data;
++
++	/*
++	 * pm8xxx SSBI interrupts run in hard-IRQ context on MSM8960.
++	 * Defer all matrix reads and release polling to system_dfl_wq.
++	 */
++	mod_delayed_work(system_dfl_wq, &kp->poll_work, 0);
++
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -376,6 +406,19 @@
+ 		0, 1, 2, 3, 4, 4, 5, 5, 6, 6, 6, 7, 7, 7,
+ 	};
+ 
++	{
++		unsigned int old_ctrl = 0, old_scan = 0;
++		if (regmap_read(kp->regmap, KEYP_CTRL, &old_ctrl) == 0 &&
++		    regmap_read(kp->regmap, KEYP_SCAN, &old_scan) == 0) {
++			dev_info(kp->dev, "inherited KEYP_CTRL=0x%02x KEYP_SCAN=0x%02x\n",
++				 old_ctrl, old_scan);
++			if (old_ctrl & KEYP_CTRL_KEYP_EN) {
++				dev_info(kp->dev, "preserving BB10 keypad controller config\n");
++				return 0;
++			}
++		}
++	}
++
+ 	/* Find column bits */
+ 	if (kp->num_cols < KEYP_CTRL_SCAN_COLS_MIN)
+ 		bits = 0;
+@@ -571,6 +614,7 @@
+ 	input_set_drvdata(kp->input, kp);
+ 
+ 	/* initialize keypad state */
++	INIT_DELAYED_WORK(&kp->poll_work, pmic8xxx_kp_poll_work);
+ 	memset(kp->keystate, 0xff, sizeof(kp->keystate));
+ 	memset(kp->stuckstate, 0xff, sizeof(kp->stuckstate));
+ 
+@@ -604,6 +648,14 @@
+ 
+ 	kp->ctrl_reg = ctrl_val;
+ 
++	if (pmic8xxx_kp_read_matrix(kp, kp->keystate, NULL) == 0) {
++		dev_info(&pdev->dev,
++			 "initial matrix (%ux%u): %02x %02x %02x %02x %02x %02x\n",
++			 kp->num_rows, kp->num_cols,
++			 kp->keystate[0], kp->keystate[1], kp->keystate[2],
++			 kp->keystate[3], kp->keystate[4], kp->keystate[5]);
++	}
++
+ 	rc = input_register_device(kp->input);
+ 	if (rc < 0) {
+ 		dev_err(&pdev->dev, "unable to register keypad input device\n");

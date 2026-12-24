@@ -1,0 +1,55 @@
+mmc: mmci: Qualcomm SDCC PIO write pacing, clock register bit 21, reset pulse
+and data error logging (microSD and Wi-Fi run in PIO on the Q5).
+
+--- a/drivers/mmc/host/mmci.c
++++ b/drivers/mmc/host/mmci.c
+@@ -344,7 +344,8 @@
+ 	.fifohalfsize		= 8 * 4,
+ 	.clkreg			= MCI_CLK_ENABLE,
+ 	.clkreg_enable		= MCI_QCOM_CLK_FLOWENA |
+-				  MCI_QCOM_CLK_SELECT_IN_FBCLK,
++				  MCI_QCOM_CLK_SELECT_IN_FBCLK |
++				  BIT(21),
+ 	.clkreg_8bit_bus_enable = MCI_QCOM_CLK_WIDEBUS_8,
+ 	.datactrl_mask_ddrmode	= MCI_QCOM_CLK_SELECT_IN_DDR_MODE,
+ 	.cmdreg_cpsm_enable	= MCI_CPSM_ENABLE,
+@@ -1419,8 +1420,8 @@
+ 			success = 0;
+ 		}
+ 
+-		dev_dbg(mmc_dev(host->mmc), "MCI ERROR IRQ, status 0x%08x at 0x%08x\n",
+-			status_err, success);
++		dev_warn_ratelimited(mmc_dev(host->mmc), "MCI DATA ERR status=0x%08x clk=0x%08x pwr=0x%08x at 0x%08x\n",
++			status_err, readl(host->base + MMCICLOCK), readl(host->base + MMCIPOWER), success);
+ 		if (status_err & MCI_DATACRCFAIL) {
+ 			/* Last block was not successful */
+ 			success -= 1;
+@@ -1665,6 +1666,17 @@
+ 	do {
+ 		unsigned int count, maxcnt;
+ 
++		/* rainier_qcom_pio_wr_fix: QCOM SDCC AHB->MCLK FIFO status lags;
++		 * write one half-FIFO burst (32B) per IRQ and let status settle. */
++		if (variant->qcom_fifo) {
++			count = min(remain, variant->fifohalfsize);
++			iowrite32_rep(base + MMCIFIFO, ptr, (count + 3) >> 2);
++			ptr += count;
++			remain -= count;
++			udelay(1);
++			break;
++		}
++
+ 		maxcnt = status & MCI_TXFIFOEMPTY ?
+ 			 variant->fifosize : variant->fifohalfsize;
+ 		count = min(remain, maxcnt);
+@@ -2333,6 +2345,10 @@
+ 		ret = PTR_ERR(host->rst);
+ 		goto clk_disable;
+ 	}
++	if (host->rst) {
++		reset_control_assert(host->rst);
++		udelay(10);
++	}
+ 	ret = reset_control_deassert(host->rst);
+ 	if (ret)
+ 		dev_err(mmc_dev(mmc), "failed to de-assert reset\n");

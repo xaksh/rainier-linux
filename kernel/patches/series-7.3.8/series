@@ -1,0 +1,8 @@
+01-kconfig-makefile.patch
+02-pm8xxx-mask-unclaimed-irqs.patch
+03-pinctrl-msm-mask-unclaimed-irqs.patch
+04-cpufreq-dt-allowlist.patch
+05-spm-krait-wfi-retention.patch
+06-msm8960-dtsi-mmcc-label.patch
+07-mmci-qcom-pio-fixes.patch
+08-pmic8xxx-keypad-bb10-handoff.patch

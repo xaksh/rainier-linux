@@ -88,7 +88,7 @@ real panel driver; (c) switch the desktop to KMS.
 
 | Area | State | What's needed |
 |------|-------|---------------|
-| Internal audio (speaker, earpiece, jack, mics) | Not started | WCD9310 (Tabla) on SLIMbus + LPASS. Mainline has `wcd9310`? No (only WCD9335/934x); needs a Tabla codec driver port, `slim-qcom-ctrl`, LPASS/Q6 (`qcom_q6v4`?) firmware load. Large. BT A2DP is the practical route now |
+| Internal audio (speaker, earpiece, jack, mics) | **Speaker written, UNTESTED** — card registers (Boot #65, VERIFIED); full speaker path added 2026-12-24, needs a boot. Earpiece, jack and mics not started | WCD9310 (Tabla v2) on SLIMbus + LPASS. Mainline has no `wcd9310` driver. bb2droid's proven path **adopts the Q6 DSP BB10 leaves running — no firmware load**. Full roadmap + milestones (M1.2c-3 spike → speaker/mic): `docs/AUDIO-ROADMAP.md`. BT A2DP remains the cheap fallback |
 | Bluetooth audio (A2DP) | BT works | PipeWire + BlueZ A2DP; userspace only |
 | Cellular modem (data, SMS, calls) | Not started | Modem is up from BB10 (not reset). bb2droid adopted SMD/QMUX channels on 3.4 (`q20_modem`). Mainline: `qcom_smd`/`rpmsg` + `qrtr`/QMI, `rmnet` over A2 BAM-DMUX (no mainline BAM-DMUX for 8960 data, INFERRED). Large, high value |
 | GPS/GNSS | Not started | Lives in the modem (QMI LOC). Comes after the modem |
@@ -102,7 +102,7 @@ real panel driver; (c) switch the desktop to KMS.
 | SDCC3 (microSD) DMA | PIO | BAM likely unreachable like SDCC4 (Boot #38). Leave PIO |
 | HW crypto / RNG | Unknown | `qcom-rng` (PRNG at 0x1a500000 on 8960?), crypto engine; nice to have |
 | Thermal | Gauge temperature only | TSENS (`qcom-tsens` 8960 support exists) + thermal zones + cpufreq cooling |
-| Persist patches | Partly | Old `mmci.c` and `pmic8xxx-keypad.c` tweaks still not saved as patches (todo.md) |
+| Persist patches | Done 2026-12-24 | Every change to mainline is in `kernel/patches/series-7.3.8/`; the build uses nothing else |
 | Boot polish | Partly | hostname, autostart, faster boot to desktop |
 | Independence from BB10 | Not started | Today every boot is a RAM handoff from rooted BB10. A boot path without BB10 is out of scope (eMMC is off-limits) |
 

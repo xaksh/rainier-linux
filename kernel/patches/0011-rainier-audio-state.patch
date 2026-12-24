@@ -1,0 +1,40 @@
+Add CONFIG_RAINIER_AUDIO_STATE to the mach-qcom Kconfig and Makefile.
+
+The Q5 internal audio path (WCD9310 codec over SLIMbus) is being brought
+up stage by stage.  Before the SLIMbus manager controller (M1.2) is
+written, arch/arm/mach-qcom/rainier_audio_state.c (maintained in the repo
+as kernel/rainier_audio_state.c) is a read-only probe: with the boot
+option rainier.audio=state it logs the LPASS audio clocks, the PLL4 vote,
+TLMM 59-62, the codec rails and reset/amplifier GPIOs over SSBI, and the
+SLIMbus manager registers (only while the core clock runs).  It writes
+nothing.  This patch adds the build wiring for that file.  Built-in (bool):
+the probe is gated by a __setup boot option and runs at late_initcall.
+Say N for any normal build.
+--- a/arch/arm/mach-qcom/Kconfig
++++ b/arch/arm/mach-qcom/Kconfig
+@@ -82,3 +82,15 @@
+ 	  so it is a no-op on a healthy GPU.  Say N for any normal build.
+ 
++config RAINIER_AUDIO_STATE
++	bool "Rainier (BlackBerry Q5) read-only audio hardware state probe"
++	depends on ARCH_QCOM
++	help
++	  Read-only state probe for the Q5 internal audio path (a WCD9310
++	  codec over SLIMbus).  With the boot option rainier.audio=state it
++	  logs the LPASS audio clocks, the PLL4 vote, TLMM 59-62, the codec
++	  rails and the reset/amplifier GPIOs over SSBI, and the SLIMbus
++	  manager registers (only while the core clock runs).  It writes
++	  nothing.  A bring-up aid for the SLIMbus manager controller (M1.2);
++	  say N for any normal build.
++
+ endif
+--- a/arch/arm/mach-qcom/Makefile
++++ b/arch/arm/mach-qcom/Makefile
+@@ -6,6 +6,7 @@
+ obj-$(CONFIG_RAINIER_TFT_WDT) += rainier_tzwdt.o rainier_tz_smc.o
+ obj-$(CONFIG_RAINIER_TFT_WDT) += rainier_fb.o
+ obj-$(CONFIG_RAINIER_GPU) += rainier_gpu.o
++obj-$(CONFIG_RAINIER_AUDIO_STATE) += rainier_audio_state.o
+ obj-$(CONFIG_SMP) += rainier_smp.o rainier_headsmp.o
+ obj-$(CONFIG_RAINIER_L2_SCALE) += rainier_l2_scale.o
+ obj-$(CONFIG_RAINIER_SCLK) += rainier_sclk.o

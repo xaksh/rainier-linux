@@ -109,6 +109,7 @@ Bringing mainline Linux 7.3.8 up on a locked-bootloader BB10 handset without tou
 
 - **[`docs/BUILD.md`](docs/BUILD.md)** — How to build the mainline Linux 7.3.8 kernel, DTB, `rainier-boot.bundle`, and Debian 13 `trixie` microSD rootfs (Ubuntu / WSL).
 - **[`docs/STAGING.md`](docs/STAGING.md)** — Step-by-step BB10 staging, `pathtrust`, `pmem-object`, `tzwdt-state`, and live handoff launch sequence, plus `ramoops` crash forensics.
+- **[`docs/HOST-COMMANDS.md`](docs/HOST-COMMANDS.md)** — Exact working host-side commands (cmd.exe + WSL): build/pack, staging + pathtrust, handoff fire, verification, ramoops dump/decode.
 - **[`docs/BRINGUP-STORY.md`](docs/BRINGUP-STORY.md)** — Detailed chronological log of Boots #1 → #26 and every hardware/driver fix along the way.
 - **[`docs/hardware.md`](docs/hardware.md)** & **[`docs/memory-map.md`](docs/memory-map.md)** — Verified `SQR100-3` / `R094 Rev 14` hardware manifest and QNX sysram carve-outs.
 - **[`docs/todo.md`](docs/todo.md)** — Active hardware & feature roadmap (Battery gauge, 3 side buttons, backlights, power-button sleep/wake, touchscreen gestures, Bluetooth A2DP).

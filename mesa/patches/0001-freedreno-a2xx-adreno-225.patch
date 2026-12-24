@@ -1,0 +1,58 @@
+Enable the Adreno 225 (a2xx) in Mesa's freedreno Gallium driver for the
+BlackBerry Q5 "Rainier" (MSM8960).  Two edits to a pristine mesa-25.0.7
+tree; both are required before the Adreno 225 (GPU id 0xe1, chip id
+0x2020506) can create a GLES2 context on /dev/dri/renderD128.
+
+1. src/freedreno/common/freedreno_devices.py -- register GPUId(225) in
+   the A2XX chip list.  Stock mesa 25.0.7 rejects the part at probe:
+   "MESA: error: fd_pipe_new2: unsupported GPU id 0xe1 / chip id
+   0x2020506", so no screen or context is ever created.
+
+2. src/gallium/drivers/freedreno/a2xx/ir2_nir.c -- backport upstream
+   commit 2cddfc40 ("freedreno/a2xx: consume lowered IO directly").
+   The 25.0.7 a2xx NIR path left the barycentric intrinsics
+   unimplemented, so any program reading a varying aborted with
+   "intrinsic 228 unimplemented".  The barycentric loads become no-ops
+   and load_interpolated_input is folded into load_input, because a2xx
+   has no interpolation modes.
+
+Verified on the handset (root, render node): GL_RENDERER = FD225,
+OpenGL ES 2.0 Mesa 25.0.7.  A scissor + glClear colour-bar frame renders
+with no GL errors, reads back pixel-exact from the GBM DMA-BUF (stride
+2944) and blits to /dev/fb0 (stride 2880), visible on the 720x720 panel.
+glReadPixels stays unavailable (a2xx has no transfer path); read-back
+goes through the exported DMA-BUF instead.
+
+Apply from the mesa-25.0.7 source root with:
+  patch -p1 -N < 0001-freedreno-a2xx-adreno-225.patch
+
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -193,6 +193,7 @@
+         GPUId(201),
+         GPUId(205),
+         GPUId(220),
++        GPUId(225),
+     ], GPUInfo(
+         CHIP.A2XX,
+         gmem_align_w = 32,  gmem_align_h = 32,
+--- a/src/gallium/drivers/freedreno/a2xx/ir2_nir.c
++++ b/src/gallium/drivers/freedreno/a2xx/ir2_nir.c
+@@ -614,7 +614,17 @@
+       /* Nothing to do for these */
+       break;
+ 
++   case nir_intrinsic_load_barycentric_pixel:
++   case nir_intrinsic_load_barycentric_centroid:
++   case nir_intrinsic_load_barycentric_sample:
++      /* the result feeds load_interpolated_input, which ignores it */
++      break;
++
+    case nir_intrinsic_load_input:
++   case nir_intrinsic_load_interpolated_input:
++      /* a2xx has no interpolation modes, so the barycentric source of
++       * load_interpolated_input can simply be ignored
++       */
+       load_input(ctx, &intr->def, nir_intrinsic_base(intr));
+       break;
+    case nir_intrinsic_store_output:

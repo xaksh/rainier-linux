@@ -1,0 +1,44 @@
+Add CONFIG_RAINIER_SLIMBUS to the mach-qcom Kconfig and Makefile.
+
+The Q5 internal audio path (WCD9310 codec over SLIMbus) is being brought
+up stage by stage.  M1.2a is the LPASS clock and SLIMbus framer bring-up:
+arch/arm/mach-qcom/rainier_slimbus.c (maintained in the repo as
+kernel/rainier_slimbus.c) replays bb2droid's device-verified Q20/MSM8960
+sequence - vote PLL4, program the SLIMbus core clock to 24.576 MHz when
+found off, wake the framer (FRM_WAKEUP) - then reads the LCC clock tree
+and the SLIMbus manager, and stops.  Registering the SLIMbus manager
+controller with the mainline drivers/slimbus core, the codec reset and
+the enumeration are M1.2b.  This patch adds the build wiring for that
+file.  Built-in (bool): gated by a __setup boot option
+(rainier.slimbus=clocks) and runs at late_initcall, after the M1.1 state
+probe when both are enabled.  Say N for any normal build.
+--- a/arch/arm/mach-qcom/Kconfig
++++ b/arch/arm/mach-qcom/Kconfig
+@@ -92,5 +92,17 @@
+ 	  manager registers (only while the core clock runs).  It writes
+ 	  nothing.  A bring-up aid for the SLIMbus manager controller (M1.2);
+ 	  say N for any normal build.
+ 
++config RAINIER_SLIMBUS
++	bool "Rainier (BlackBerry Q5) LPASS clock and SLIMbus framer bring-up"
++	depends on ARCH_QCOM
++	help
++	  LPASS clock and SLIMbus framer bring-up for the Q5 internal audio
++	  path (M1.2a).  With the boot option rainier.slimbus=clocks it votes
++	  PLL4, programs the SLIMbus core clock to 24.576 MHz when found off,
++	  wakes the framer (FRM_WAKEUP) and reads the LCC clock tree and the
++	  SLIMbus manager, then stops; the controller registration, the codec
++	  reset and the enumeration are M1.2b.  A bring-up aid; say N for any
++	  normal build.
++
+ endif
+--- a/arch/arm/mach-qcom/Makefile
++++ b/arch/arm/mach-qcom/Makefile
+@@ -7,6 +7,7 @@
+ obj-$(CONFIG_RAINIER_TFT_WDT) += rainier_fb.o
+ obj-$(CONFIG_RAINIER_GPU) += rainier_gpu.o
+ obj-$(CONFIG_RAINIER_AUDIO_STATE) += rainier_audio_state.o
++obj-$(CONFIG_RAINIER_SLIMBUS) += rainier_slimbus.o
+ obj-$(CONFIG_SMP) += rainier_smp.o rainier_headsmp.o
+ obj-$(CONFIG_RAINIER_L2_SCALE) += rainier_l2_scale.o
+ obj-$(CONFIG_RAINIER_SCLK) += rainier_sclk.o

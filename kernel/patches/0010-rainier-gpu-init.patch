@@ -1,0 +1,41 @@
+Add CONFIG_RAINIER_GPU to the mach-qcom Kconfig and Makefile.
+
+The Rainier board device tree enables an Adreno 225 (a2xx) render node.
+BB10 hands the handset over with the GFX3D power domain off and clamped
+and its resets asserted; the mainline mmcc-msm8960 driver has no
+footswitch (power-domain) model, so arch/arm/mach-qcom/rainier_gpu.c
+(maintained in the repo as kernel/rainier_gpu.c) replays the proven
+bring-up sequence at boot.  This patch adds the build wiring for that
+file.  Tristate: =y builds it in (device_initcall, before msm.ko
+loads), =m allows live testing with insmod.  Say N for any normal
+build.
+--- a/arch/arm/mach-qcom/Kconfig
++++ b/arch/arm/mach-qcom/Kconfig
+@@ -68,4 +68,17 @@
+ 	  dg_timer stops. Nothing is touched until
+ 	  /sys/module/rainier_sclk/parameters/enable is set to 1.
+ 
++config RAINIER_GPU
++	tristate "Rainier (BlackBerry Q5) GFX3D (Adreno 225) hand-off power/reset bring-up"
++	help
++	  BB10 hands over with the GFX3D power domain off and clamped, the
++	  gfx3d_p interface and core resets asserted, and the bus clocks
++	  halted.  The mainline mmcc-msm8960 driver has no footswitch
++	  (power-domain) model, so the msm DRM driver writes vanish and gpu
++	  hw init fails.  This replays the sequence proven by bb2droid MSM8960
++	  Adreno 225 bring-up at boot: bus clocks on, PLL8 vote, gfx3d_clk
++	  RCG at 128 MHz, footswitch power dance, reset release, SMMU
++	  translation off, chip-id verification.  Every step is conditional,
++	  so it is a no-op on a healthy GPU.  Say N for any normal build.
++
+ endif
+--- a/arch/arm/mach-qcom/Makefile
++++ b/arch/arm/mach-qcom/Makefile
+@@ -5,6 +5,7 @@
+ obj-$(CONFIG_RAINIER_TFT_WDT)		+= rainier_tft.o
+ obj-$(CONFIG_RAINIER_TFT_WDT) += rainier_tzwdt.o rainier_tz_smc.o
+ obj-$(CONFIG_RAINIER_TFT_WDT) += rainier_fb.o
++obj-$(CONFIG_RAINIER_GPU) += rainier_gpu.o
+ obj-$(CONFIG_SMP) += rainier_smp.o rainier_headsmp.o
+ obj-$(CONFIG_RAINIER_L2_SCALE) += rainier_l2_scale.o
+ obj-$(CONFIG_RAINIER_SCLK) += rainier_sclk.o

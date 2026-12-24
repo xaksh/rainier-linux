@@ -1,0 +1,19 @@
+mfd: qcom-pm8xxx: mask PMIC interrupts BB10 left enabled and nobody claims.
+
+--- a/drivers/mfd/qcom-pm8xxx.c
++++ b/drivers/mfd/qcom-pm8xxx.c
+@@ -140,7 +140,13 @@
+ 	for (i = 0; i < 8; i++) {
+ 		if (bits & (1 << i)) {
+ 			pmirq = block * 8 + i;
+-			generic_handle_domain_irq(chip->irqdomain, pmirq);
++			if (generic_handle_domain_irq(chip->irqdomain, pmirq)) {
++				u8 config = (i << PM_IRQF_BITS_SHIFT) |
++					    PM_IRQF_MASK_ALL | PM_IRQF_CLR;
++				pm8xxx_config_irq(chip, block, config);
++				pr_warn_ratelimited("pm8xxx: masked unclaimed pmirq %d (block %d bit %d)\n",
++						    pmirq, block, i);
++			}
+ 		}
+ 	}
+ 	return 0;

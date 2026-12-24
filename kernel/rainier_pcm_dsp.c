@@ -5,9 +5,8 @@
  * "MultiMedia1" CPU DAI of the MultiMedia1 front-end link.
  *
  * Ported from the LineageOS msm8x60 msm-pcm-q6.c (msm_pcm_ops + the
- * msm_audio per-stream state + the ASM event handler), playback-only - the
- * Q5 speaker card is one playback stream; the capture path (the mic,
- * M1.2c-6) is not built.
+ * msm_audio per-stream state + the ASM event handler): one playback stream
+ * and one capture stream (the microphone; see "capture" below).
  *
  * The stream is an ASM session in the DSP over the adopted apr_audio_svc
  * channel (the M1.2c-5b clients): open allocates the client + opens a
@@ -83,7 +82,34 @@ static struct snd_pcm_hardware rainier_pcm_hardware_playback = {
 	.fifo_size = 0,
 };
 
-/* the per-stream state (the 3.4 struct msm_audio, playback fields) */
+/* capture: the 3.4 limits */
+#define RAINIER_CAPTURE_MIN_NUM_PERIODS 2
+#define RAINIER_CAPTURE_MAX_NUM_PERIODS 16
+#define RAINIER_CAPTURE_MIN_PERIOD_SIZE 320
+#define RAINIER_CAPTURE_MAX_PERIOD_SIZE 4096
+
+/* no PAUSE or RESUME: a buffer the DSP returns while paused would not be
+ * queued again and the ring would lose its order */
+static const struct snd_pcm_hardware rainier_pcm_hardware_capture = {
+	.info = (SNDRV_PCM_INFO_MMAP |
+		 SNDRV_PCM_INFO_BLOCK_TRANSFER |
+		 SNDRV_PCM_INFO_MMAP_VALID |
+		 SNDRV_PCM_INFO_INTERLEAVED),
+	.formats = SNDRV_PCM_FMTBIT_S16_LE,
+	.rates = SNDRV_PCM_RATE_8000_48000,
+	.rate_min = 8000,
+	.rate_max = 48000,
+	.channels_min = 1,
+	.channels_max = 2,
+	.buffer_bytes_max = RAINIER_CAPTURE_MAX_NUM_PERIODS *
+			    RAINIER_CAPTURE_MAX_PERIOD_SIZE,
+	.period_bytes_min = RAINIER_CAPTURE_MIN_PERIOD_SIZE,
+	.period_bytes_max = RAINIER_CAPTURE_MAX_PERIOD_SIZE,
+	.periods_min = RAINIER_CAPTURE_MIN_NUM_PERIODS,
+	.periods_max = RAINIER_CAPTURE_MAX_NUM_PERIODS,
+};
+
+/* the per-stream state (the 3.4 struct msm_audio) */
 struct rainier_audio {
 	struct snd_pcm_substream *substream;
 	unsigned int pcm_size;
@@ -176,6 +202,33 @@ static void rainier_pcm_started(struct rainier_audio *prtd)
 }
 
 /*
+ * Capture: the DSP's buffers are the PCM ring itself, one period each, and
+ * the DSP fills them in order.  Every buffer it returns goes straight back to
+ * it, so the ring keeps turning whatever the reader does and ALSA sees a slow
+ * reader as an overrun.  (3.4 did this for mmap only; its read path handed a
+ * buffer back after copying it, one buffer per call whatever was asked for.)
+ */
+static void rainier_pcm_read_done(struct rainier_audio *prtd, uint32_t *payload)
+{
+	uint32_t size = payload[2], offset = payload[3];
+
+	/* returned by the stop's flush, not filled */
+	if (!atomic_read(&prtd->start))
+		return;
+	if (!prtd->dbg_done || size != prtd->pcm_count || offset) {
+		if (prtd->dbg_rsp_n++ < 8)
+			pr_info("capture: DSP READ_DONE status %u, %u of %u bytes at offset %u\n",
+				payload[0], size, prtd->pcm_count, offset);
+		prtd->dbg_done = true;
+	}
+	prtd->pcm_irq_pos += prtd->pcm_count;
+	if (prtd->pcm_irq_pos >= prtd->pcm_size)
+		prtd->pcm_irq_pos = 0;
+	q6asm_read_nolock(prtd->audio_client);
+	snd_pcm_period_elapsed(prtd->substream);
+}
+
+/*
  * event_handler (msm-pcm-q6.c): the DSP's ASM events.  WRITE_DONE advances
  * the pointer, wakes the copy path and (mmap) pushes the next buffer;
  * EOS acks the stop; the RUN response starts the stream - or, when the
@@ -191,6 +244,9 @@ static void rainier_pcm_event_handler(uint32_t opcode, uint32_t token,
 	uint32_t size = 0;
 
 	switch (opcode) {
+	case ASM_DATA_EVENT_READ_DONE:
+		rainier_pcm_read_done(prtd, payload);
+		break;
 	case ASM_DATA_EVENT_WRITE_DONE:
 		if (!prtd->dbg_done) {
 			prtd->dbg_done = true;
@@ -260,17 +316,15 @@ static void rainier_pcm_event_handler(uint32_t opcode, uint32_t token,
 	}
 }
 
-/* msm_pcm_open (msm-pcm-q6.c), playback-only. */
+/* msm_pcm_open (msm-pcm-q6.c). */
 static int rainier_pcm_open(struct snd_soc_component *component,
 			    struct snd_pcm_substream *substream)
 {
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct snd_soc_pcm_runtime *soc_prtd = substream->private_data;
 	struct rainier_audio *prtd;
+	bool capture = substream->stream == SNDRV_PCM_STREAM_CAPTURE;
 	int ret;
-
-	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
-		return -EINVAL;
 
 	prtd = kzalloc(sizeof(*prtd), GFP_KERNEL);
 	if (!prtd)
@@ -284,10 +338,15 @@ static int rainier_pcm_open(struct snd_soc_component *component,
 	}
 	prtd->audio_client->perf_mode = false;
 
-	runtime->hw = rainier_pcm_hardware_playback;
-	ret = q6asm_open_write(prtd->audio_client, FORMAT_LINEAR_PCM);
+	if (capture) {
+		runtime->hw = rainier_pcm_hardware_capture;
+		ret = q6asm_open_read(prtd->audio_client, FORMAT_LINEAR_PCM);
+	} else {
+		runtime->hw = rainier_pcm_hardware_playback;
+		ret = q6asm_open_write(prtd->audio_client, FORMAT_LINEAR_PCM);
+	}
 	if (ret < 0) {
-		pr_err("pcm out open failed: %d\n", ret);
+		pr_err("pcm %s open failed: %d\n", capture ? "in" : "out", ret);
 		q6asm_audio_client_free(prtd->audio_client);
 		kfree(prtd);
 		return ret;
@@ -312,8 +371,8 @@ static int rainier_pcm_open(struct snd_soc_component *component,
 		pr_err("periods power-of-two constraint failed: %d\n", ret);
 	ret = snd_pcm_hw_constraint_minmax(runtime,
 		SNDRV_PCM_HW_PARAM_BUFFER_BYTES,
-		RAINIER_PLAYBACK_MIN_NUM_PERIODS * RAINIER_PLAYBACK_MIN_PERIOD_SIZE,
-		RAINIER_PLAYBACK_MAX_NUM_PERIODS * RAINIER_PLAYBACK_MAX_PERIOD_SIZE);
+		runtime->hw.periods_min * runtime->hw.period_bytes_min,
+		runtime->hw.buffer_bytes_max);
 	if (ret < 0)
 		pr_err("buffer-bytes constraint failed: %d\n", ret);
 	ret = snd_pcm_hw_constraint_step(runtime, 0,
@@ -329,7 +388,7 @@ static int rainier_pcm_open(struct snd_soc_component *component,
 	return 0;
 }
 
-/* msm_pcm_hw_params (msm-pcm-q6.c), playback-only. */
+/* msm_pcm_hw_params (msm-pcm-q6.c). */
 static int rainier_pcm_hw_params(struct snd_soc_component *component,
 				 struct snd_pcm_substream *substream,
 				 struct snd_pcm_hw_params *params)
@@ -338,16 +397,23 @@ static int rainier_pcm_hw_params(struct snd_soc_component *component,
 	struct rainier_audio *prtd = runtime->private_data;
 	struct snd_dma_buffer *dma_buf = &substream->dma_buffer;
 	struct audio_buffer *buf;
+	int dir = substream->stream == SNDRV_PCM_STREAM_CAPTURE ? OUT : IN;
 	int ret;
 
-	ret = q6asm_audio_client_buf_alloc_contiguous(IN, prtd->audio_client,
+	if (dir == OUT && prtd->audio_client->port[OUT].buf) {
+		/* a new size: the DSP must not hold the old buffers */
+		if (prtd->enabled)
+			return -EBUSY;
+		q6asm_audio_client_buf_free_contiguous(OUT, prtd->audio_client);
+	}
+	ret = q6asm_audio_client_buf_alloc_contiguous(dir, prtd->audio_client,
 		params_buffer_bytes(params) / params_periods(params),
 		params_periods(params));
 	if (ret < 0) {
 		pr_err("buffer allocation failed: %d\n", ret);
 		return ret;
 	}
-	buf = prtd->audio_client->port[IN].buf;
+	buf = prtd->audio_client->port[dir].buf;
 	if (!buf || !buf[0].data)
 		return -ENOMEM;
 
@@ -365,6 +431,30 @@ static int rainier_pcm_hw_params(struct snd_soc_component *component,
 	return 0;
 }
 
+/*
+ * msm_pcm_capture_prepare (msm-pcm-q6.c): the format, then every buffer to the
+ * DSP.  After a stop (an overrun, say) the DSP gives back what it holds first,
+ * so the ring starts again at its beginning.
+ */
+static int rainier_pcm_capture_prepare(struct snd_pcm_runtime *runtime,
+				       struct rainier_audio *prtd)
+{
+	int i, ret;
+
+	if (prtd->enabled) {
+		ret = q6asm_cmd(prtd->audio_client, CMD_FLUSH);
+	} else {
+		ret = q6asm_enc_cfg_blk_pcm(prtd->audio_client, runtime->rate,
+					    runtime->channels);
+		prtd->enabled = !ret;
+	}
+	for (i = 0; !ret && i < runtime->periods; i++)
+		ret = q6asm_read(prtd->audio_client);
+	if (ret)
+		pr_err("capture prepare failed: %d\n", ret);
+	return ret;
+}
+
 /* msm_pcm_playback_prepare (msm-pcm-q6.c). */
 static int rainier_pcm_prepare(struct snd_soc_component *component,
 			       struct snd_pcm_substream *substream)
@@ -378,6 +468,8 @@ static int rainier_pcm_prepare(struct snd_soc_component *component,
 	prtd->pcm_irq_pos = 0;
 	prtd->samp_rate = runtime->rate;
 	prtd->channel_mode = runtime->channels;
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+		return rainier_pcm_capture_prepare(runtime, prtd);
 	if (prtd->enabled)
 		return 0;
 
@@ -396,12 +488,25 @@ static int rainier_pcm_prepare(struct snd_soc_component *component,
 	return 0;
 }
 
-/* msm_pcm_trigger (msm-pcm-q6.c), playback-only. */
+/* msm_pcm_trigger (msm-pcm-q6.c). */
 static int rainier_pcm_trigger(struct snd_soc_component *component,
 			       struct snd_pcm_substream *substream, int cmd)
 {
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct rainier_audio *prtd = runtime->private_data;
+
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		switch (cmd) {
+		case SNDRV_PCM_TRIGGER_START:
+			atomic_set(&prtd->start, 1);
+			return q6asm_run_nowait(prtd->audio_client, 0, 0, 0);
+		case SNDRV_PCM_TRIGGER_STOP:
+		case SNDRV_PCM_TRIGGER_SUSPEND:
+			atomic_set(&prtd->start, 0);
+			return q6asm_cmd_nowait(prtd->audio_client, CMD_PAUSE);
+		}
+		return -EINVAL;
+	}
 
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
@@ -484,8 +589,13 @@ static int rainier_pcm_copy(struct snd_soc_component *component,
 	uint32_t idx = 0;
 	uint32_t size = 0;
 
-	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
-		return -EINVAL;
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		/* the DSP wrote RAM: drop what the caches hold of it (the CPU
+		 * never writes these pages, so there is nothing to lose) */
+		data = runtime->dma_area + pos;
+		rainier_pcm_flush(data, fbytes);
+		return copy_to_iter(data, fbytes, iter) == fbytes ? 0 : -EFAULT;
+	}
 
 	if (!prtd->dbg_copy) {
 		prtd->dbg_copy = true;
@@ -607,25 +717,47 @@ static int rainier_pcm_mmap(struct snd_soc_component *component,
 }
 
 /* msm_pcm_playback_close (msm-pcm-q6.c). */
+/*
+ * The DSP answers the EOS once it has played what it still holds, and it can
+ * only do that while the back end runs.  The core calls this before it stops
+ * the back end, so wait here: without it a fast stop cuts the end of the
+ * sound off, the answer never comes and close waits its 5 s for nothing.
+ */
+static int rainier_pcm_hw_free(struct snd_soc_component *component,
+			       struct snd_pcm_substream *substream)
+{
+	struct rainier_audio *prtd = substream->runtime->private_data;
+
+	if (!prtd || substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+		return 0;
+	if (!wait_event_timeout(rainier_eos_wait, prtd->cmd_ack, 2 * HZ)) {
+		pr_err("CMD_EOS did not ack before the back end stops\n");
+		prtd->cmd_ack = 1;	/* do not wait again in close */
+	}
+	return 0;
+}
+
 static int rainier_pcm_close(struct snd_soc_component *component,
 			     struct snd_pcm_substream *substream)
 {
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct snd_soc_pcm_runtime *soc_prtd = substream->private_data;
 	struct rainier_audio *prtd = runtime->private_data;
+	int dir = substream->stream == SNDRV_PCM_STREAM_CAPTURE ? OUT : IN;
 	int ret;
 
 	if (!prtd)
 		return 0;
 
+	/* capture never clears cmd_ack: it has no EOS to wait for */
 	ret = wait_event_timeout(rainier_eos_wait, prtd->cmd_ack, 5 * HZ);
 	if (!ret)
 		pr_err("CMD_EOS did not ack\n");
 	q6asm_cmd(prtd->audio_client, CMD_CLOSE);
-	q6asm_audio_client_buf_free_contiguous(IN, prtd->audio_client);
+	q6asm_audio_client_buf_free_contiguous(dir, prtd->audio_client);
 
 	msm_pcm_routing_dereg_phy_stream(soc_prtd->dai_link->id,
-		SNDRV_PCM_STREAM_PLAYBACK);
+					 substream->stream);
 	q6asm_audio_client_free(prtd->audio_client);
 	kfree(prtd);
 	runtime->private_data = NULL;
@@ -651,6 +783,15 @@ static struct snd_soc_dai_driver rainier_mm1_dai = {
 		.channels_min = 1,
 		.channels_max = 2,
 	},
+	.capture = {
+		.stream_name = "MultiMedia1 Capture",
+		.rates = SNDRV_PCM_RATE_8000_48000,
+		.formats = SNDRV_PCM_FMTBIT_S16_LE,
+		.rate_min = 8000,
+		.rate_max = 48000,
+		.channels_min = 1,
+		.channels_max = 2,
+	},
 };
 
 static const struct snd_soc_component_driver rainier_pcm_dsp_component = {
@@ -658,6 +799,7 @@ static const struct snd_soc_component_driver rainier_pcm_dsp_component = {
 	.open = rainier_pcm_open,
 	.close = rainier_pcm_close,
 	.hw_params = rainier_pcm_hw_params,
+	.hw_free = rainier_pcm_hw_free,
 	.prepare = rainier_pcm_prepare,
 	.trigger = rainier_pcm_trigger,
 	.pointer = rainier_pcm_pointer,

@@ -15,9 +15,12 @@
  *    name, so the machine driver's cpus[] entry "msm-dai-q6.16384" binds
  *    it (3.4 built that name from the driver name + the device id);
  *  - the per-DAI dev_set_drvdata(dai->dev) data is a static: this component
- *    has exactly one DAI;
+ *    has one DAI each way;
  *  - the AFE port work is the backported M1.2c-5b q6afe client
  *    (afe_port_start()/afe_close(), rainier_q6afe.c).
+ *
+ * "msm-dai-q6.16385" is the same for SLIMBUS_0_TX (0x4001), the microphone's
+ * port, on the codec's TX channels (128..137).
  *
  * The ops are the 3.4 originals: prepare starts the AFE port once
  * (STATUS_PORT_STARTED), shutdown closes it, hw_params fills the SLIMbus
@@ -58,7 +61,7 @@
 #include "rainier_apr_audio.h"	/* union afe_port_config, SLIMBUS_0_RX */
 #include "rainier_q6afe.h"
 
-/* ---- the AFE port's DAI state (one DAI on this component) ------------------ */
+/* ---- the AFE ports' DAI state (one per direction) -------------------------- */
 
 #define RAINIER_Q6_STATUS_PORT_STARTED	0	/* bit in status_mask */
 
@@ -68,7 +71,13 @@ struct rainier_q6_dai_data {
 	unsigned long status_mask;
 };
 
-static struct rainier_q6_dai_data rainier_q6_dai;
+static struct rainier_q6_dai_data rainier_q6_dais[2];	/* RX, TX */
+
+/* the DAI drivers' ids are the AFE port ids */
+static struct rainier_q6_dai_data *rainier_q6_dai_of(struct snd_soc_dai *dai)
+{
+	return &rainier_q6_dais[dai->driver->id == SLIMBUS_0_TX];
+}
 
 /*
  * msm_dai_q6_slim_bus_hw_params (msm-dai-q6.c): the SLIMbus scheduler takes
@@ -80,15 +89,17 @@ static int rainier_q6_slim_hw_params(struct snd_pcm_substream *substream,
 				     struct snd_pcm_hw_params *params,
 				     struct snd_soc_dai *dai)
 {
+	struct rainier_q6_dai_data *q6 = rainier_q6_dai_of(dai);
+
 	if (params_rate(params) == 0)
 		return -EINVAL;
 
-	rainier_q6_dai.rate = params_rate(params);
-	rainier_q6_dai.port_config.slim_sch.bit_width = 16;
-	rainier_q6_dai.port_config.slim_sch.data_format = 0;
-	rainier_q6_dai.port_config.slim_sch.num_channels =
+	q6->rate = params_rate(params);
+	q6->port_config.slim_sch.bit_width = 16;
+	q6->port_config.slim_sch.data_format = 0;
+	q6->port_config.slim_sch.num_channels =
 		params_channels(params);
-	rainier_q6_dai.port_config.slim_sch.reserved = 0;
+	q6->port_config.slim_sch.reserved = 0;
 	return 0;
 }
 
@@ -104,6 +115,7 @@ static int rainier_q6_set_channel_map(struct snd_soc_dai *dai,
 				      unsigned int rx_num,
 				      const unsigned int *rx_slot)
 {
+	struct rainier_q6_dai_data *q6 = rainier_q6_dai_of(dai);
 	unsigned int i;
 
 	if (!tx_slot && !rx_slot)
@@ -112,14 +124,21 @@ static int rainier_q6_set_channel_map(struct snd_soc_dai *dai,
 	if (tx_num && (!tx_slot[0] || tx_num > 8))
 		return -EINVAL;
 
-	/*
-	 * 3.4 identified the port through dai->id (the platform device's id
-	 * WAS the AFE port id); in the 7.3.8 component model dai->id is the
-	 * DAI's index inside its component (0 here), so the port is the
-	 * compile-time constant: this component's single DAI IS the
-	 * SLIMBUS_0_RX back end.
-	 */
-	if (!tx_num) {
+	if (dai->driver->id == SLIMBUS_0_TX) {
+		if (!tx_num)
+			return -EINVAL;
+		for (i = 0; i < tx_num; i++) {
+			if (tx_slot[i] < 128 || tx_slot[i] > 137) {
+				dev_err(dai->dev,
+					"invalid TX channel %u (must be 128..137)\n",
+					tx_slot[i]);
+				return -EINVAL;
+			}
+			q6->port_config.slim_sch.slave_ch_mapping[i] =
+				(u8)tx_slot[i];
+		}
+		q6->port_config.slim_sch.num_channels = tx_num;
+	} else if (!tx_num) {
 		if (!rx_num)
 			return -EINVAL;
 		for (i = 0; i < rx_num; i++) {
@@ -129,10 +148,10 @@ static int rainier_q6_set_channel_map(struct snd_soc_dai *dai,
 					rx_slot[i]);
 				return -EINVAL;
 			}
-			rainier_q6_dai.port_config.slim_sch.slave_ch_mapping[i] =
+			q6->port_config.slim_sch.slave_ch_mapping[i] =
 				(u8)rx_slot[i];
 		}
-		rainier_q6_dai.port_config.slim_sch.num_channels = rx_num;
+		q6->port_config.slim_sch.num_channels = rx_num;
 	}
 	return 0;
 }
@@ -141,29 +160,31 @@ static int rainier_q6_set_channel_map(struct snd_soc_dai *dai,
 static int rainier_q6_dai_prepare(struct snd_pcm_substream *substream,
 				  struct snd_soc_dai *dai)
 {
+	struct rainier_q6_dai_data *q6 = rainier_q6_dai_of(dai);
+	u16 port = dai->driver->id;
 	long rc = 0;
 
 	if (!test_bit(RAINIER_Q6_STATUS_PORT_STARTED,
-		      &rainier_q6_dai.status_mask)) {
+		      &q6->status_mask)) {
 		dev_info(dai->dev,
 			 "prepare: starting AFE port %x (rate %u, %u ch, slave %u)\n",
-			 SLIMBUS_0_RX, rainier_q6_dai.rate,
-			 rainier_q6_dai.port_config.slim_sch.num_channels,
-			 rainier_q6_dai.port_config.slim_sch.slave_ch_mapping[0]);
-		rc = afe_port_start(SLIMBUS_0_RX, &rainier_q6_dai.port_config,
-				    rainier_q6_dai.rate);
+			 port, q6->rate,
+			 q6->port_config.slim_sch.num_channels,
+			 q6->port_config.slim_sch.slave_ch_mapping[0]);
+		rc = afe_port_start(port, &q6->port_config,
+				    q6->rate);
 		if (IS_ERR_VALUE(rc))
 			dev_err(dai->dev, "fail to open AFE port %x: %ld\n",
-				SLIMBUS_0_RX, rc);
+				port, rc);
 		else {
 			set_bit(RAINIER_Q6_STATUS_PORT_STARTED,
-				&rainier_q6_dai.status_mask);
+				&q6->status_mask);
 			dev_info(dai->dev, "prepare: AFE port %x started\n",
-				 SLIMBUS_0_RX);
+				 port);
 		}
 	} else {
 		dev_info(dai->dev, "prepare: AFE port %x already started\n",
-			 SLIMBUS_0_RX);
+			 port);
 	}
 	return rc;
 }
@@ -177,16 +198,18 @@ static int rainier_q6_dai_prepare(struct snd_pcm_substream *substream,
 static void rainier_q6_dai_shutdown(struct snd_pcm_substream *substream,
 				    struct snd_soc_dai *dai)
 {
+	struct rainier_q6_dai_data *q6 = rainier_q6_dai_of(dai);
+	u16 port = dai->driver->id;
 	long rc;
 
 	if (test_bit(RAINIER_Q6_STATUS_PORT_STARTED,
-		     &rainier_q6_dai.status_mask)) {
-		rc = afe_close(SLIMBUS_0_RX);
+		     &q6->status_mask)) {
+		rc = afe_close(port);
 		if (IS_ERR_VALUE(rc))
 			dev_err(dai->dev, "fail to close AFE port %x: %ld\n",
-				SLIMBUS_0_RX, rc);
+				port, rc);
 		clear_bit(RAINIER_Q6_STATUS_PORT_STARTED,
-			  &rainier_q6_dai.status_mask);
+			  &q6->status_mask);
 	}
 }
 
@@ -209,19 +232,37 @@ static struct snd_soc_dai_ops rainier_q6_dai_ops = {
  * msm_dai_q6_slimbus_rx_dai (msm-dai-q6.c), named the way 3.4's
  * snd_soc_register_dai() named it: driver name + "." + the AFE port id.
  */
-static struct snd_soc_dai_driver rainier_q6_slimbus_rx_dai = {
-	.name = "msm-dai-q6.16384",
-	.playback = {
-		.stream_name = "SLIMBUS_0_RX Playback",
-		.rates = SNDRV_PCM_RATE_48000 | SNDRV_PCM_RATE_8000 |
-			 SNDRV_PCM_RATE_16000,
-		.formats = SNDRV_PCM_FMTBIT_S16_LE,
-		.rate_min = 8000,
-		.rate_max = 48000,
-		.channels_min = 1,
-		.channels_max = 2,
+static struct snd_soc_dai_driver rainier_q6_slimbus_dais[] = {
+	{
+		.name = "msm-dai-q6.16384",
+		.id = SLIMBUS_0_RX,
+		.playback = {
+			.stream_name = "SLIMBUS_0_RX Playback",
+			.rates = SNDRV_PCM_RATE_48000 | SNDRV_PCM_RATE_8000 |
+				 SNDRV_PCM_RATE_16000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+			.rate_min = 8000,
+			.rate_max = 48000,
+			.channels_min = 1,
+			.channels_max = 2,
+		},
+		.ops = &rainier_q6_dai_ops,
 	},
-	.ops = &rainier_q6_dai_ops,
+	{
+		.name = "msm-dai-q6.16385",
+		.id = SLIMBUS_0_TX,
+		.capture = {
+			.stream_name = "SLIMBUS_0_TX Capture",
+			.rates = SNDRV_PCM_RATE_48000 | SNDRV_PCM_RATE_8000 |
+				 SNDRV_PCM_RATE_16000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+			.rate_min = 8000,
+			.rate_max = 48000,
+			.channels_min = 1,
+			.channels_max = 2,
+		},
+		.ops = &rainier_q6_dai_ops,
+	},
 };
 
 static const struct snd_soc_component_driver rainier_q6_dai_component = {
@@ -230,11 +271,12 @@ static const struct snd_soc_component_driver rainier_q6_dai_component = {
 
 static int rainier_q6_dai_probe(struct platform_device *pdev)
 {
-	memset(&rainier_q6_dai, 0, sizeof(rainier_q6_dai));
+	memset(rainier_q6_dais, 0, sizeof(rainier_q6_dais));
 
 	return devm_snd_soc_register_component(&pdev->dev,
 					       &rainier_q6_dai_component,
-					       &rainier_q6_slimbus_rx_dai, 1);
+					       rainier_q6_slimbus_dais,
+					       ARRAY_SIZE(rainier_q6_slimbus_dais));
 }
 
 static struct platform_driver rainier_q6_dai_platform = {
@@ -436,7 +478,7 @@ static int __init rainier_q6_dai_init(void)
 		rc = PTR_ERR(pdev);
 		goto err_dev;
 	}
-	pr_info("registered: the SLIMBUS_0_RX back-end DAI + the 12.288 MHz codec master clock (osr_clk)\n");
+	pr_info("registered: the SLIMBUS_0_RX and SLIMBUS_0_TX back-end DAIs + the 12.288 MHz codec master clock (osr_clk)\n");
 	return 0;
 
 err_dev:

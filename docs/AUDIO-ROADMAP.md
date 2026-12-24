@@ -70,7 +70,8 @@ and all **INFERRED** (from the CAF driver and bb2droid) until a boot proves it:
 The DSP service files (`q6asm`, `q6afe`, `q6adm`) and the SLIMbus channel and
 satellite code were compared function by function with the CAF source: no
 differences that change behaviour were found. Test: `scripts/q5-audio-test.sh`
-(see `docs/HOST-COMMANDS.md`). The microphone is not started.
+(see `docs/HOST-COMMANDS.md`). The microphones work too since
+kernel #9: see "Microphone bring-up findings".
 
 ## 2. The audio architecture — and why it runs through the DSP
 
@@ -253,3 +254,47 @@ framing loss or a channel that is no longer OPENED.
   before the path powers down. The overflow logged at the port's close appears only after
   the clocks stop, so it is not a loss of samples during playback.
 - **VERIFIED (owner's ears, kernel #8):** "no crackle no distortion super clean".
+
+## Microphone bring-up findings, 2026-12-24
+
+Record with `scripts/q5-rec.py [1|2] [seconds] [file]` (kernel #9 or later).
+
+- **VERIFIED (BB10 file `libacdb_oem_lib-r094.so`):** the Q5 has two analog microphone
+  paths. `0x20103` uses ADC4 at gain 2 (12 dB) with MIC BIAS2, and `0x20102` uses ADC3 at
+  gain 3 (18 dB) with MIC BIAS3. Both biases sit on CFILT3 (value 0x90) with LDO_H on.
+  This is the BlackBerry Classic's wiring.
+- **INFERRED (bb2droid 0094/0095, borne out by the recordings):** ADC4 -> DEC3 and
+  ADC3 -> DEC4, then SLIM TX7 = codec port 6 = SLIMbus channel 134 -> AFE port 0x4001.
+- **VERIFIED (on-device, kernel #9):** both microphones record speech at 48 kHz mono:
+  about -66 dB rms in a quiet room, peaks near -19 dB while the owner talked. No overruns,
+  no SLIMbus port errors, and no steps at the buffer edges.
+- **VERIFIED (on-device):** playback and capture run together. A 1000 Hz tone from the Q5's
+  speaker came back through the microphone at 1000 Hz, second harmonic 43 dB down.
+- **VERIFIED (on-device):** a reader stopped for one second gets one overrun and then
+  carries on recording.
+- **VERIFIED (owner's ears, both recordings):** "crisp clear".
+- **Default: microphone 1** (AMIC4). It carries more of the 1-3.4 kHz speech range (12 dB
+  below the total, against 18 dB for microphone 2), from two different stretches of talk,
+  so this is a preference and not a measured ranking. `q5-rec.py 2` picks the other one.
+- **UNKNOWN:** where on the phone each microphone sits, and the LDO_H voltage BB10 uses
+  (2.35 V here is bb2droid's value for the Classic).
+
+## Sound for ordinary programs, 2026-12-24
+
+`rootfs-overlay/etc/asound.conf` makes the speaker and microphone 1 the ALSA defaults, and
+`q5-sound init` (run by `rainier-boot.sh`) sets the mixer at startup. On the phone: `play NAME`,
+`rec [SECONDS]`, `vol [0-100]` (links to `q5-sound` in `/usr/local/bin`). One program can play and
+one can record at a time.
+
+- **VERIFIED (on-device, same boot, `use_irq` 1 and 0):** the SLIMbus manager's messages must be
+  taken by interrupt (SPI 33). With the 5 ms poll, closing playback during a recording while codec
+  registers were being read hung the DSP's AFE service until the next BB10 boot (first or second
+  try); with the interrupt, 9 of 9 closes in that boot worked. INFERRED: the manager holds one
+  message, and the DSP's channel request was lost while a register reply waited there.
+- **VERIFIED (on-device):** BB10 leaves framer interrupts (0x0b) and interface interrupts (0x3)
+  enabled. They must be off before the manager's interrupt is requested. Kernel #10 did not do
+  that and hung at startup, INFERRED from this (as bb2droid's patches 0083/0084 describe). The
+  handler now also switches itself off after 1000 idle runs, and the driver polls again.
+- **VERIFIED (on-device, kernel #12):** the front end must wait for the DSP's EOS answer before the
+  back end stops. Otherwise closing waits 5 s for an answer that never comes.
+- **VERIFIED (owner, kernel #12):** `play`, `rec` and `vol` typed on the Q5's own screen: "everything works".

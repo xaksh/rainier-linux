@@ -61,7 +61,8 @@ Verified on a real **BlackBerry Q5 `SQR100-3` (`MSM8960_V3.2.1.1_F_R094_Rev:14`)
 | **Bluetooth A2DP Audio & Pairing** | 🔧 Next | PipeWire / BlueZ A2DP headphones & speaker streaming over working `hci0` |
 | **RGB Notification LED & USB OTG** | 📋 Planned | PM8922 LPG RGB LED + USB host mode / OTG |
 | **3D GPU & DRM/KMS (`Adreno 225`)** | 🧪 Stretch | Mainline `qcom-msm8960.dtsi` lacks `gpu`/`mdp4` nodes; needs `a225` FW, `mmcc-msm8960`, `iommu`, and `drm/msm` + `freedreno` |
-| **Internal Audio (Speaker / Jack / Mic)** | ❌ Not Supported | Qualcomm `WCD9310` over SLIMbus + LPASS/Q6 DSP (use Bluetooth A2DP instead) |
+| **Speaker & Microphones** | ✅ Verified | Qualcomm `WCD9310` over SLIMbus + LPASS/Q6 DSP; `play`, `rec` and `vol` on the phone |
+| **Headphone Jack & Earpiece** | ❌ Not Supported | Not started (use Bluetooth A2DP instead) |
 | **Cellular Modem, Cameras, GPS, NFC** | ❌ Not Supported | Tied to proprietary BB10/Q6/ISP firmware stacks; out of scope |
 
 <p align="center">

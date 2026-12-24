@@ -40,8 +40,11 @@
  * does) + off again after the stream.  tabla_mclk_enable() programs the
  * codec's clock block (the rainier_wcd9310 audio extension provides it).
  *
- * Not here: headset detection, microphones, the earpiece, voice, the PMIC,
- * any GPIO.
+ * The microphones: SLIMBUS_0_TX (AFE port 0x4001) on the codec's tabla_tx1,
+ * one channel at 48 kHz.  The codec driver holds the path; its control "SLIM
+ * TX7 MUX" picks the microphone: DEC3 (the handset one) or DEC4 (the second).
+ *
+ * Not here: headset detection, the earpiece, voice, the PMIC, any GPIO.
  */
 #define pr_fmt(fmt) "rainier: snd: " fmt
 
@@ -76,6 +79,7 @@ int tabla_mclk_enable(struct snd_soc_component *component, int on, bool force);
 #define RAINIER_SND_MCLK_HZ	12288000	/* TABLA_EXT_CLK_RATE of msm8960.c */
 #define RAINIER_SND_CODEC	"rainier-wcd9310"
 #define RAINIER_SND_CODEC_DAI	"tabla_rx1"
+#define RAINIER_SND_CODEC_TX_DAI "tabla_tx1"
 
 static struct clk *rainier_snd_mclk;
 static DEFINE_MUTEX(rainier_snd_mclk_lock);
@@ -123,7 +127,26 @@ out:
  * port from the "SLIM RX1" widget, after the MCLK supply.  Here the port opens
  * in hw_params, before DAPM runs, so hold MCLK from hw_params to shutdown.
  */
-static bool rainier_snd_mclk_held;	/* under the back end's pcm mutex */
+static bool rainier_snd_mclk_held[2];	/* per stream, under its back end's pcm mutex */
+
+static int rainier_snd_mclk_hold(int stream)
+{
+	int rc = 0;
+
+	if (!rainier_snd_mclk_held[stream]) {
+		rc = rainier_snd_mclk_set(rainier_snd_codec, 1);
+		rainier_snd_mclk_held[stream] = !rc;
+	}
+	return rc;
+}
+
+static void rainier_snd_mclk_release(int stream)
+{
+	if (rainier_snd_mclk_held[stream]) {
+		rainier_snd_mclk_held[stream] = false;
+		rainier_snd_mclk_set(rainier_snd_codec, 0);
+	}
+}
 
 static int rainier_snd_mclk_event(struct snd_soc_dapm_widget *w,
 			      struct snd_kcontrol *kcontrol, int event)
@@ -211,6 +234,7 @@ static const struct snd_soc_dapm_route rainier_snd_routes[] = {
  */
 static const struct snd_soc_dapm_route rainier_snd_card_routes[] = {
 	{"SLIMBUS_0_RX Playback", NULL, "MultiMedia1 Playback"},
+	{"MultiMedia1 Capture", NULL, "SLIMBUS_0_TX Capture"},
 };
 
 static int rainier_snd_rx_init(struct snd_soc_pcm_runtime *rtd)
@@ -275,11 +299,7 @@ static int rainier_snd_rx_hw_params(struct snd_pcm_substream *substream,
 						 0, 0, RAINIER_SND_RX_CH, rx_ch);
 	pr_info("SLIMBUS_0_RX: %u channel(s), SLIMbus channel %u: %d\n",
 		RAINIER_SND_RX_CH, rx_ch_cnt ? rx_ch[0] : 0, rc);
-	if (!rc && !rainier_snd_mclk_held) {
-		rc = rainier_snd_mclk_set(rainier_snd_codec, 1);
-		rainier_snd_mclk_held = !rc;
-	}
-	return rc;
+	return rc ? rc : rainier_snd_mclk_hold(substream->stream);
 }
 
 /* The back end's prepare: before DAPM starts the stream; the path may
@@ -301,16 +321,42 @@ static void rainier_snd_rx_shutdown(struct snd_pcm_substream *substream)
 	rainier_snd_stream = false;
 	rainier_snd_amp_update(false);
 	mutex_unlock(&rainier_snd_amp_lock);
-	if (rainier_snd_mclk_held) {
-		rainier_snd_mclk_held = false;
-		rainier_snd_mclk_set(rainier_snd_codec, 0);
-	}
+	rainier_snd_mclk_release(substream->stream);
 }
 
 static struct snd_soc_ops rainier_snd_rx_ops = {
 	.hw_params = rainier_snd_rx_hw_params,
 	.prepare = rainier_snd_rx_prepare,
 	.shutdown = rainier_snd_rx_shutdown,
+};
+
+/* The microphone's back end: the codec's channel, given to the DSP's port. */
+static int rainier_snd_tx_hw_params(struct snd_pcm_substream *substream,
+				    struct snd_pcm_hw_params *params)
+{
+	struct snd_soc_pcm_runtime *rtd = substream->private_data;
+	unsigned int rx_ch[8], tx_ch[16];
+	unsigned int rx_ch_cnt = 0, tx_ch_cnt = 0;
+	int rc;
+
+	rc = snd_soc_dai_get_channel_map(snd_soc_rtd_to_codec(rtd, 0),
+					 &tx_ch_cnt, tx_ch, &rx_ch_cnt, rx_ch);
+	if (!rc)
+		rc = snd_soc_dai_set_channel_map(snd_soc_rtd_to_cpu(rtd, 0),
+						 tx_ch_cnt, tx_ch, 0, NULL);
+	pr_info("SLIMBUS_0_TX: SLIMbus channel %u: %d\n",
+		tx_ch_cnt ? tx_ch[0] : 0, rc);
+	return rc ? rc : rainier_snd_mclk_hold(substream->stream);
+}
+
+static void rainier_snd_tx_shutdown(struct snd_pcm_substream *substream)
+{
+	rainier_snd_mclk_release(substream->stream);
+}
+
+static const struct snd_soc_ops rainier_snd_tx_ops = {
+	.hw_params = rainier_snd_tx_hw_params,
+	.shutdown = rainier_snd_tx_shutdown,
 };
 
 /*
@@ -335,6 +381,13 @@ static struct snd_soc_dai_link_component rainier_be_codecs[] = {
 };
 static struct snd_soc_dai_link_component rainier_be_platforms[] = {
 	{ .name = "msm-pcm-routing" },
+};
+
+static struct snd_soc_dai_link_component rainier_be_tx_cpus[] = {
+	{ .dai_name = "msm-dai-q6.16385" },
+};
+static struct snd_soc_dai_link_component rainier_be_tx_codecs[] = {
+	{ .name = RAINIER_SND_CODEC, .dai_name = RAINIER_SND_CODEC_TX_DAI },
 };
 
 static struct snd_soc_dai_link rainier_snd_links[] = {
@@ -368,6 +421,22 @@ static struct snd_soc_dai_link rainier_snd_links[] = {
 		.be_hw_params_fixup = rainier_snd_rx_fixup,
 		.ops = &rainier_snd_rx_ops,
 		.ignore_pmdown_time = 1,
+	},
+	/* its DAIs come from the same components as the speaker's, so the card
+	 * never waits for the microphone alone */
+	{
+		.name = LPASS_BE_SLIMBUS_0_TX,
+		.stream_name = "Slimbus Capture",
+		.cpus = rainier_be_tx_cpus,
+		.num_cpus = 1,
+		.codecs = rainier_be_tx_codecs,
+		.num_codecs = 1,
+		.platforms = rainier_be_platforms,
+		.num_platforms = 1,
+		.id = MSM_BACKEND_DAI_SLIMBUS_0_TX,
+		.no_pcm = 1,
+		.be_hw_params_fixup = rainier_snd_rx_fixup,
+		.ops = &rainier_snd_tx_ops,
 	},
 };
 

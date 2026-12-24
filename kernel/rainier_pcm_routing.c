@@ -23,10 +23,13 @@
  *    msm_pcm_routing_reg_phy_stream() (rainier_pcm_dsp.c calls it from its
  *    open, with the DAI link's .id in place of the 3.4 be_id).
  *
+ * SLIMBUS_0_TX (0x4001, the microphone) runs the same code the other way, with
+ * the control "MultiMedia1 Mixer SLIM_0_TX".
+ *
  * Dropped from the 3.4 original: voice (q6voice), EQ, SRS, the FM/LPA/
  * compressed/secondary volumes, the pseudo-stream API, the DAPM widget-list
  * coupling of the mixer controls (the card's DAPM path is powered from the
- * stream's own widgets) and every back end but SLIMBUS_0_RX.
+ * stream's own widgets) and every back end but the two SLIMBUS_0 ones.
  *
  * The ADM COPP topology is the ACDB stand-in (DEFAULT_COPP_TOPOLOGY,
  * 0x00010be3) - no ACDB on this board; the Boot #58 -22 on the proof run's
@@ -299,6 +302,11 @@ static const struct snd_kcontrol_new rainier_routing_controls[] = {
 		       MSM_FRONTEND_DAI_MULTIMEDIA1, 1, 0,
 		       rainier_routing_get_audio_mixer,
 		       rainier_routing_put_audio_mixer),
+	SOC_SINGLE_EXT("MultiMedia1 Mixer SLIM_0_TX",
+		       MSM_BACKEND_DAI_SLIMBUS_0_TX,
+		       MSM_FRONTEND_DAI_MULTIMEDIA1, 1, 0,
+		       rainier_routing_get_audio_mixer,
+		       rainier_routing_put_audio_mixer),
 };
 
 /* ---- the back end's PCM callbacks (msm_routing_pcm_ops) -------------------- */
@@ -474,6 +482,7 @@ static int rainier_routing_probe(struct platform_device *pdev)
 			RAINIER_INVALID_SESSION;
 	}
 	rainier_bedais[MSM_BACKEND_DAI_SLIMBUS_0_RX].port_id = SLIMBUS_0_RX;
+	rainier_bedais[MSM_BACKEND_DAI_SLIMBUS_0_TX].port_id = SLIMBUS_0_TX;
 
 	return devm_snd_soc_register_component(&pdev->dev,
 					       &rainier_routing_component,

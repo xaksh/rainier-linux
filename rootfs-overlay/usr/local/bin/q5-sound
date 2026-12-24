@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Sound on the Q5: play, record, volume.
+
+  play              play the last recording
+  play tune         play a file (wav, mp3, flac, ogg), also from ~/Music
+  rec               record until Ctrl+C (Right aA + c)
+  rec 5             record 5 seconds
+  vol               show the volume
+  vol 60            set the volume, 0 to 100
+"""
+import ctypes
+import glob
+import os
+import sys
+import time
+import wave
+
+LAST = "/root/rec.wav"
+MUSIC = "/root/Music"
+RATE = 48000
+PLAYBACK, CAPTURE = 0, 1
+S16_LE, INTERLEAVED = 2, 3
+IFACE_MIXER = 2
+EPIPE = -32
+
+alsa = ctypes.CDLL("libasound.so.2")
+alsa.snd_strerror.restype = ctypes.c_char_p
+alsa.snd_pcm_writei.restype = ctypes.c_long
+alsa.snd_pcm_readi.restype = ctypes.c_long
+alsa.snd_ctl_elem_value_get_integer.restype = ctypes.c_long
+
+# What every program needs before it can play or record.  Nothing is powered
+# until one does; the kernel starts with all of it off and at its quietest.
+# (control, value, is an item of a list)
+SETUP = [
+    ("SLIMBUS_0_RX Audio Mixer MultiMedia1", 1, False),
+    ("RX5 MIX1 INP1", 5, True),         # RX1
+    ("RX6 DSM MUX", 1, True),           # DSM_INV
+    ("LINEOUT2 Volume", 6, False),      # bb2droid's level; BB10 has 8
+    ("LINEOUT4 Volume", 6, False),
+    ("MultiMedia1 Mixer SLIM_0_TX", 1, False),
+    ("DEC3 MUX", 2, True),              # ADC4 = microphone 1
+    ("SLIM TX7 MUX", 10, True),         # DEC3
+    ("ADC4 Volume", 2, False),          # as BB10
+    ("DEC3 Volume", 96, False),         # +12 dB
+]
+VOLUME = "RX5 Digital Volume"           # 1 dB steps, the kernel stops at 84 = 0 dB
+
+
+def check(rc, what):
+    if rc < 0:
+        sys.exit("%s: %s" % (what, alsa.snd_strerror(int(rc)).decode()))
+    return rc
+
+
+class Mixer:
+    def __init__(self):
+        self.ctl = ctypes.c_void_p()
+        check(alsa.snd_ctl_open(ctypes.byref(self.ctl), b"hw:0", 0), "mixer")
+
+    def _value(self, name):
+        val = ctypes.c_void_p()
+        check(alsa.snd_ctl_elem_value_malloc(ctypes.byref(val)), name)
+        alsa.snd_ctl_elem_value_set_interface(val, IFACE_MIXER)
+        alsa.snd_ctl_elem_value_set_name(val, name.encode())
+        return val
+
+    def set(self, name, number, item=False):
+        val = self._value(name)
+        if item:
+            alsa.snd_ctl_elem_value_set_enumerated(val, 0, number)
+        else:
+            alsa.snd_ctl_elem_value_set_integer(val, 0, ctypes.c_long(number))
+        check(alsa.snd_ctl_elem_write(self.ctl, val), name)
+        alsa.snd_ctl_elem_value_free(val)
+
+    def get(self, name):
+        val = self._value(name)
+        check(alsa.snd_ctl_elem_read(self.ctl, val), name)
+        number = alsa.snd_ctl_elem_value_get_integer(val, 0)
+        alsa.snd_ctl_elem_value_free(val)
+        return number
+
+
+def set_volume(mixer, percent):
+    # 1..100 % is -40..0 dB; 0 is silence
+    mixer.set(VOLUME, 44 + round(percent * 40 / 100) if percent else 0)
+
+
+def init():
+    for _ in range(60):                 # the sound card comes up seconds after boot
+        if os.path.exists("/dev/snd/controlC0"):
+            break
+        time.sleep(0.5)
+    mixer = Mixer()
+    for name, number, item in SETUP:
+        mixer.set(name, number, item)
+    set_volume(mixer, 75)
+    print("speaker and microphone ready")
+
+
+def vol(args):
+    mixer = Mixer()
+    if args:
+        try:
+            percent = int(args[0])
+        except ValueError:
+            sys.exit(__doc__)
+        set_volume(mixer, max(0, min(100, percent)))
+    level = mixer.get(VOLUME)
+    print("volume %d" % (max(0, round((level - 44) * 100 / 40))))
+
+
+def open_pcm(stream, channels, rate):
+    pcm = ctypes.c_void_p()
+    rc = alsa.snd_pcm_open(ctypes.byref(pcm), b"default", stream, 0)
+    if rc == -16:
+        sys.exit("another program is using the sound")
+    check(rc, "sound")
+    check(alsa.snd_pcm_set_params(pcm, S16_LE, INTERLEAVED, channels, rate, 1,
+                                  200000), "sound format")
+    return pcm
+
+
+class SfInfo(ctypes.Structure):
+    _fields_ = [("frames", ctypes.c_int64), ("samplerate", ctypes.c_int),
+                ("channels", ctypes.c_int), ("format", ctypes.c_int),
+                ("sections", ctypes.c_int), ("seekable", ctypes.c_int)]
+
+
+def find(name):
+    for base in ("", MUSIC + "/", "/root/"):
+        if os.path.isfile(base + name):
+            return base + name
+        hits = sorted(glob.glob(glob.escape(base + name) + ".*"))
+        if hits:
+            return hits[0]
+    sys.exit("no file called %s" % name)
+
+
+def clock(seconds):
+    return "%d:%02d" % divmod(int(seconds), 60)
+
+
+def play(args):
+    if not args and not os.path.exists(LAST):
+        sys.exit("nothing recorded yet: type rec first")
+    path = find(" ".join(args)) if args else LAST
+    sf = ctypes.CDLL("libsndfile.so.1")
+    sf.sf_open.restype = ctypes.c_void_p
+    sf.sf_strerror.restype = ctypes.c_char_p
+    sf.sf_strerror.argtypes = sf.sf_close.argtypes = [ctypes.c_void_p]
+    sf.sf_readf_short.restype = ctypes.c_int64
+    sf.sf_readf_short.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                  ctypes.c_int64]
+    info = SfInfo()
+    snd = sf.sf_open(os.fsencode(path), 0x10, ctypes.byref(info))
+    if not snd:
+        sys.exit("cannot play %s: %s" % (path, sf.sf_strerror(None).decode()))
+    pcm = open_pcm(PLAYBACK, info.channels, info.samplerate)
+    print("playing %s, Ctrl+C stops" % os.path.basename(path))
+    buf = (ctypes.c_int16 * (4096 * info.channels))()
+    done, shown = 0, -1
+    try:
+        while True:
+            n = sf.sf_readf_short(snd, buf, 4096)
+            if n <= 0:
+                break
+            at = 0
+            while at < n:
+                rc = alsa.snd_pcm_writei(
+                    pcm, ctypes.byref(buf, at * 2 * info.channels),
+                    ctypes.c_ulong(n - at))
+                if rc < 0:
+                    check(alsa.snd_pcm_recover(pcm, int(rc), 1), "playing")
+                    continue
+                at += rc
+            done += n
+            if done // info.samplerate != shown:
+                shown = done // info.samplerate
+                print("\r%s / %s " % (clock(shown),
+                                      clock(info.frames / info.samplerate)),
+                      end="", flush=True)
+        alsa.snd_pcm_drain(pcm)
+    except KeyboardInterrupt:
+        alsa.snd_pcm_drop(pcm)
+    print()
+    alsa.snd_pcm_close(pcm)
+    sf.sf_close(snd)
+
+
+def rec(args):
+    try:
+        limit = float(args[0]) if args else None
+    except ValueError:
+        sys.exit(__doc__)
+    pcm = open_pcm(CAPTURE, 1, RATE)
+    # it only starts by itself on a read as long as its whole buffer
+    check(alsa.snd_pcm_start(pcm), "recording")
+    print("recording%s, Ctrl+C stops" %
+          (" %g seconds" % limit if limit else ""))
+    buf = (ctypes.c_int16 * 2048)()
+    got = lost = 0
+    shown = -1
+    with wave.open(LAST, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(RATE)
+        try:
+            while not limit or got < limit * RATE:
+                n = alsa.snd_pcm_readi(pcm, buf, ctypes.c_ulong(2048))
+                if n < 0:
+                    lost += n == EPIPE
+                    check(alsa.snd_pcm_recover(pcm, int(n), 1), "recording")
+                    if n == EPIPE:
+                        check(alsa.snd_pcm_start(pcm), "recording")
+                    continue
+                out.writeframesraw(memoryview(buf)[:n])
+                got += n
+                if got // RATE != shown:
+                    shown = got // RATE
+                    level = max(map(abs, buf[:n])) if n else 0
+                    print("\r%s %-20s" % (clock(shown),
+                                          "#" * min(20, level // 800)),
+                          end="", flush=True)
+        except KeyboardInterrupt:
+            pass
+    alsa.snd_pcm_drop(pcm)
+    alsa.snd_pcm_close(pcm)
+    print("\nsaved %s to %s%s. Type play to hear it." %
+          (clock(got / RATE), LAST, ", %d gaps" % lost if lost else ""))
+
+
+def main():
+    name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+    if name == "q5-sound":
+        name, args = (args[0], args[1:]) if args else ("", [])
+    if "-h" in args or "--help" in args:
+        name = ""
+    if name == "init":
+        init()
+    elif name == "play":
+        play(args)
+    elif name == "rec":
+        rec(args)
+    elif name == "vol":
+        vol(args)
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()

@@ -112,11 +112,13 @@
 #include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/init.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/kthread.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_irq.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/printk.h>
@@ -181,11 +183,15 @@
 #define MGR_RX_MSG	0x270	/* 10 received-message words */
 #define FRM_CFG		0x400
 #define FRM_STAT	0x404
+#define FRM_INT_EN	0x410
 #define FRM_INT_STAT	0x414
+#define FRM_INT_CLR	0x418
 #define FRM_CLKCTL_DONE	0x420
 #define INTF_CFG	0x600
 #define INTF_STAT	0x604
+#define INTF_INT_EN	0x610
 #define INTF_INT_STAT	0x614
+#define INTF_INT_CLR	0x618
 #define PGD_CFG		0x1000
 #define PGD_OWN_EEn	0x1020
 #define MGR_FRM_WAKEUP	0x41C
@@ -414,6 +420,42 @@ static DEFINE_MUTEX(rainier_tx_lock);	/* serialises MGR_TX_MSG writes */
 /* The receive pump (M1.2c-5d). */
 static struct task_struct *rx_pump_task;
 static bool rx_pump_stop;
+
+/*
+ * Events and received messages, taken off the manager by one function,
+ * mgr_service(): from the manager's interrupt, or from whoever polls.
+ *
+ * The manager holds ONE received message.  While it waits there, the bus
+ * refuses the next one, and the DSP does not repeat its channel requests for
+ * long: a request that meets a waiting register reply is lost, and the DSP's
+ * AFE service then waits for the answer for ever.  So the message is copied
+ * out in the interrupt, as bb2droid's msm_slim_interrupt() does.
+ */
+#define MGR_EVENTS	(~MGR_INT_RX_MSG_RCVD)	/* every other bit */
+#define PGD_PORT_INT_EN_EE1 0x1040	/* 0x1030 + 16 * EE */
+#define PGD_PORT_INT_ST_EE1 0x1044
+#define MGR_IRQ_STORM	1000	/* runs in a row with nothing to do */
+#define MGR_IRQ_SPI	33	/* SLIMBUS0_CORE_EE1_IRQ, irqs-8960.h */
+#define RX_RING		32
+static DEFINE_SPINLOCK(mgr_lock);
+static DECLARE_WAIT_QUEUE_HEAD(rx_wait);
+static u32 mgr_latched;
+static u32 rx_ring[RX_RING][10];
+static unsigned int rx_head, rx_tail;
+static unsigned long rx_lost;
+static int mgr_irq;
+static bool mgr_irq_off;	/* switched off for good: a storm */
+
+/* 0 = take messages by the 5 ms poll only, as before (for comparison) */
+static bool use_irq = true;
+static int use_irq_set(const char *val, const struct kernel_param *kp);
+static const struct kernel_param_ops use_irq_ops = {
+	.set = use_irq_set,
+	.get = param_get_bool,
+};
+module_param_cb(use_irq, &use_irq_ops, &use_irq, 0644);
+module_param(rx_lost, ulong, 0444);
+module_param(mgr_irq_off, bool, 0444);
 /* Set by the pump once the WCD9310's REPORT_PRESENT has become a logical
  * address; the init waits on it rather than creating the device itself. */
 static DECLARE_COMPLETION(rainier_codec_present);
@@ -760,12 +802,145 @@ static int mgr_setup(void)
 	return 0;
 }
 
+/* ---- the manager's events ---------------------------------------------------- */
+
+/* Latch the events, copy a received message out.  Returns the bits found. */
+static u32 mgr_service(void)
+{
+	unsigned long flags;
+	u32 st;
+	int i;
+
+	spin_lock_irqsave(&mgr_lock, flags);
+	st = readl_relaxed(mgr + MGR_INT_STAT);
+	if (st & MGR_EVENTS) {
+		mgr_latched |= st & MGR_EVENTS;
+		writel_relaxed(st & MGR_EVENTS, mgr + MGR_INT_CLR);
+	}
+	if (st & MGR_INT_RX_MSG_RCVD) {
+		if (rx_head - rx_tail < RX_RING) {
+			u32 *rx = rx_ring[rx_head % RX_RING];
+
+			for (i = 0; i < 10; i++)
+				rx[i] = readl_relaxed(mgr + MGR_RX_MSG + 4 * i);
+			rx_head++;
+		} else {
+			rx_lost++;
+		}
+		writel_relaxed(MGR_INT_RX_MSG_RCVD, mgr + MGR_INT_CLR);
+	}
+	mb();	/* the clear reaches the manager before the interrupt ends */
+	spin_unlock_irqrestore(&mgr_lock, flags);
+	return st;
+}
+
+static irqreturn_t mgr_isr(int irq, void *data)
+{
+	static unsigned int idle;
+	u32 st = mgr_service();
+
+	if (st & MGR_INT_RX_MSG_RCVD)
+		wake_up(&rx_wait);
+	if (st) {
+		idle = 0;
+	} else if (++idle >= MGR_IRQ_STORM) {
+		/*
+		 * Something this driver does not service holds the line: go
+		 * back to polling rather than hang the CPU (bb2droid 0083).
+		 */
+		disable_irq_nosync(irq);
+		mgr_irq_off = true;
+		pr_err("interrupt storm: off, messages are polled (framer en 0x%x stat 0x%x, interface en 0x%x stat 0x%x, ports en 0x%x stat 0x%x)\n",
+		       readl_relaxed(mgr + FRM_INT_EN),
+		       readl_relaxed(mgr + FRM_INT_STAT),
+		       readl_relaxed(mgr + INTF_INT_EN),
+		       readl_relaxed(mgr + INTF_INT_STAT),
+		       readl_relaxed(mgr + PGD_PORT_INT_EN_EE1),
+		       readl_relaxed(mgr + PGD_PORT_INT_ST_EE1));
+		wake_up(&rx_wait);
+	}
+	return IRQ_HANDLED;
+}
+
+/* Which of these events came since they were last taken; takes them. */
+static u32 mgr_take_events(u32 mask)
+{
+	unsigned long flags;
+	u32 ev;
+
+	/* polling callers must not take messages when that is the pump's job */
+	spin_lock_irqsave(&mgr_lock, flags);
+	ev = readl_relaxed(mgr + MGR_INT_STAT) & mask;
+	if (ev)
+		writel_relaxed(ev, mgr + MGR_INT_CLR);
+	ev |= mgr_latched & mask;
+	mgr_latched &= ~mask;
+	mb();
+	spin_unlock_irqrestore(&mgr_lock, flags);
+	return ev;
+}
+
+static int use_irq_set(const char *val, const struct kernel_param *kp)
+{
+	bool was = use_irq;
+	int rc = param_set_bool(val, kp);
+
+	if (rc || !mgr_irq || mgr_irq_off || was == use_irq)
+		return rc;
+	if (use_irq)
+		enable_irq(mgr_irq);
+	else
+		disable_irq(mgr_irq);
+	return 0;
+}
+
+static void __init mgr_irq_setup(void)
+{
+	struct of_phandle_args args = {
+		.args_count = 3,
+		.args = { 0 /* SPI */, MGR_IRQ_SPI, IRQ_TYPE_LEVEL_HIGH },
+	};
+	int irq, rc;
+
+	args.np = of_find_compatible_node(NULL, NULL, "qcom,msm-qgic2");
+	irq = args.np ? irq_create_of_mapping(&args) : 0;
+	of_node_put(args.np);
+	if (!irq) {
+		pr_err("cannot map the manager's interrupt: messages are polled\n");
+		return;
+	}
+	/*
+	 * BB10 leaves framer interrupts enabled (0x0b on the Classic) that
+	 * nothing here services.  On this level-triggered line one of them
+	 * runs the handler for ever: it hung the first boot with this
+	 * interrupt, as it did bb2droid's (its patch 0084).
+	 */
+	pr_info("before the interrupt: framer en 0x%x stat 0x%x, interface en 0x%x stat 0x%x, ports en 0x%x stat 0x%x\n",
+		readl_relaxed(mgr + FRM_INT_EN), readl_relaxed(mgr + FRM_INT_STAT),
+		readl_relaxed(mgr + INTF_INT_EN), readl_relaxed(mgr + INTF_INT_STAT),
+		readl_relaxed(mgr + PGD_PORT_INT_EN_EE1),
+		readl_relaxed(mgr + PGD_PORT_INT_ST_EE1));
+	writel_relaxed(0, mgr + FRM_INT_EN);
+	writel_relaxed(0, mgr + INTF_INT_EN);
+	writel_relaxed(0, mgr + PGD_PORT_INT_EN_EE1);
+	writel_relaxed(~0u, mgr + FRM_INT_CLR);
+	writel_relaxed(~0u, mgr + INTF_INT_CLR);
+	mb();
+
+	rc = request_irq(irq, mgr_isr, use_irq ? 0 : IRQF_NO_AUTOEN,
+			 "rainier-slim", &mgr_lock);
+	if (rc) {
+		pr_err("cannot take the manager's interrupt (%d): messages are polled\n", rc);
+		return;
+	}
+	mgr_irq = irq;
+}
+
 /* ---- the MSM8960 manager transmit path ------------------------------------- */
 
 /* Write `nwords` message words to MGR_TX_MSG and wait for the manager to
  * report the send (TX_MSG_SENT) or a nack (TX_NACKED_2).  bb2droid waited on
- * an IRQ completion; this polls the same MGR_INT_STAT bits (the manager IRQ is
- * not wired, so nothing storms).  Returns 0 on TX_MSG_SENT, -ETIMEDOUT or
+ * an IRQ completion; this polls the events mgr_service() latches.  Returns 0 on TX_MSG_SENT, -ETIMEDOUT or
  * -EIO otherwise.  Held under rainier_tx_lock: the receive pump's satellite
  * handling transmits too (bb2droid's msm_xfer_msg likewise serialises on
  * dev->tx_lock), and two writers to the TX window would interleave. */
@@ -775,14 +950,14 @@ static int msm_send_and_wait(const u32 *buf, int nwords)
 	u32 st;
 
 	mutex_lock(&rainier_tx_lock);
+	mgr_take_events(MGR_INT_TX_MSG_SENT | MGR_INT_TX_NACKED_2);
 	for (i = 0; i < nwords; i++)
 		writel_relaxed(buf[i], mgr + MGR_TX_MSG + 4 * i);
 	mb();
 
 	for (n = 0; n < 1000; n++) {
-		st = readl_relaxed(mgr + MGR_INT_STAT);
+		st = mgr_take_events(MGR_INT_TX_MSG_SENT | MGR_INT_TX_NACKED_2);
 		if (st & MGR_INT_TX_MSG_SENT) {
-			writel_relaxed(MGR_INT_TX_MSG_SENT, mgr + MGR_INT_CLR);
 			mutex_unlock(&rainier_tx_lock);
 			return 0;
 		}
@@ -806,7 +981,6 @@ static int msm_send_and_wait(const u32 *buf, int nwords)
 			       readl_relaxed(mgr + MGR_RX_MSG),
 			       readl_relaxed(mgr + MGR_RX_MSG + 4),
 			       readl_relaxed(mgr + MGR_RX_MSG + 8));
-			writel_relaxed(MGR_INT_TX_NACKED_2, mgr + MGR_INT_CLR);
 			mutex_unlock(&rainier_tx_lock);
 			return -EIO;
 		}
@@ -821,8 +995,7 @@ static int msm_send_and_wait(const u32 *buf, int nwords)
  * the reconfiguration.  bb2droid/LineageOS's msm_xfer_msg waits for it after
  * every RECONFIGURE_NOW "to avoid HW synchronization issues" - the AFE port
  * start that follows a channel activation must not race the bus's own
- * application of the new schedule.  Poll it (the manager IRQ is not wired,
- * as everywhere here); a stale bit is cleared before the wait.  A timeout is
+ * application of the new schedule.  Poll for it; a stale bit is cleared before the wait.  A timeout is
  * logged by the caller, not fatal - the channels may still be up.
  */
 static int mgr_wait_reconf_done(void)
@@ -832,11 +1005,9 @@ static int mgr_wait_reconf_done(void)
 	if (!mgr)
 		return -ENODEV;
 
-	writel_relaxed(MGR_INT_RECFG_DONE, mgr + MGR_INT_CLR);
-	mb();
+	mgr_take_events(MGR_INT_RECFG_DONE);
 	for (n = 0; n < 100; n++) {
-		if (readl_relaxed(mgr + MGR_INT_STAT) & MGR_INT_RECFG_DONE) {
-			writel_relaxed(MGR_INT_RECFG_DONE, mgr + MGR_INT_CLR);
+		if (mgr_take_events(MGR_INT_RECFG_DONE)) {
 			pr_info("RECFG_DONE reported - the bus applied the reconfiguration\n");
 			return 0;
 		}
@@ -2959,22 +3130,21 @@ static void rainier_sat_rxprocess(struct rainier_sat *sat, u8 *buf, u8 len)
  */
 static int rx_pump_poll_once(void)
 {
-	u32 rx[10] = { 0 };
-	u32 st = readl_relaxed(mgr + MGR_INT_STAT);
+	u32 rx[10];
+	unsigned long flags;
 	u8 buf[40];
 	u8 len, mc, mt;
 	int i;
 
-	if (!(st & MGR_INT_RX_MSG_RCVD))
+	mgr_service();
+	spin_lock_irqsave(&mgr_lock, flags);
+	if (rx_head == rx_tail) {
+		spin_unlock_irqrestore(&mgr_lock, flags);
 		return -ENODATA;
-
-	rx[0] = readl_relaxed(mgr + MGR_RX_MSG);
-	for (i = 1; i < 10; i++)
-		rx[i] = readl_relaxed(mgr + MGR_RX_MSG + 4 * i);
-
-	/* Release the message first, as bb2droid does before queueing work. */
-	writel_relaxed(MGR_INT_RX_MSG_RCVD, mgr + MGR_INT_CLR);
-	mb();
+	}
+	memcpy(rx, rx_ring[rx_tail % RX_RING], sizeof(rx));
+	rx_tail++;
+	spin_unlock_irqrestore(&mgr_lock, flags);
 
 	len = rx[0] & 0x1F;
 	mt = (rx[0] >> 5) & 0x7;
@@ -3127,7 +3297,13 @@ static int rx_pump_thread(void *data)
 		 * DSP's requests share this queue with the read replies */
 		for (n = 0; n < 32 && !rx_pump_poll_once(); n++)
 			;
-		msleep_interruptible(5);
+		/* the interrupt wakes it; the long wait is only a safety net */
+		if (mgr_irq && use_irq && !READ_ONCE(mgr_irq_off))
+			wait_event_interruptible_timeout(rx_wait,
+				READ_ONCE(rx_head) != READ_ONCE(rx_tail) ||
+				rx_pump_stop, HZ / 2);
+		else
+			msleep_interruptible(5);
 	}
 	return 0;
 }
@@ -3291,6 +3467,7 @@ static int __init rainier_slim_ctrl_init(void)
 		rx_pump_task = NULL;
 		return 0;
 	}
+	mgr_irq_setup();
 
 	{
 		struct slim_eaddr wait_eaddr = {
@@ -3398,6 +3575,8 @@ late_initcall(rainier_slim_ctrl_init);
 
 static void __exit rainier_slim_ctrl_exit(void)
 {
+	if (mgr_irq)
+		free_irq(mgr_irq, &mgr_lock);
 	rx_pump_stop = true;
 	if (rx_pump_task) {
 		kthread_stop(rx_pump_task);

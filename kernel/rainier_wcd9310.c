@@ -115,6 +115,30 @@
 #define TABLA_A_CDC_CONN_RX_SB_B2_CTL	0x03AF
 #define TABLA_A_CDC_CONN_CLSG_CTL	0x03B0
 
+/* The microphone path's registers. */
+#define TABLA_A_MICB_2_CTL		0x0131	/* bit 7 = on */
+#define TABLA_A_MICB_2_INT_RBIAS	0x0132
+#define TABLA_A_MICB_CFILT_3_CTL	0x0134	/* bit 7 = on */
+#define TABLA_A_MICB_CFILT_3_VAL	0x0135	/* bits 7:2 = voltage step */
+#define TABLA_A_MICB_3_CTL		0x0137
+#define TABLA_A_MICB_3_INT_RBIAS	0x0138
+#define TABLA_A_TX_3_4_EN		0x015D	/* ADC3: 7 on, 6:5 gain; ADC4: 3, 2:1 */
+#define TABLA_A_TX_3_4_TEST_CTL		0x0162	/* ADC3 init bit 7, ADC4 bit 6 */
+#define TABLA_A_CDC_TX3_VOL_CTL_GAIN	0x0231	/* TXn: + 8 * (n - 3), s8 dB */
+#define TABLA_A_CDC_TX3_VOL_CTL_CFG	0x0232	/* bit 0 = mute */
+#define TABLA_A_CDC_TX3_MUX_CTL		0x0233	/* 5:4 high-pass corner, 3 = off */
+#define TABLA_A_CDC_TX3_CLK_FS_CTL	0x0234	/* bits 2:0 = sample rate */
+#define TABLA_A_CDC_TX3_DMIC_CTL	0x0235
+#define TABLA_A_CDC_TX4_VOL_CTL_GAIN	0x0239
+#define TABLA_A_CDC_TX4_MUX_CTL		0x023B
+#define TABLA_A_CDC_TX4_CLK_FS_CTL	0x023C
+#define TABLA_A_CDC_TX4_DMIC_CTL	0x023D
+#define TABLA_A_CDC_CLK_TX_RESET_B1_CTL	0x0302	/* bit n-1 */
+#define TABLA_A_CDC_CLK_TX_CLK_EN_B1_CTL 0x0308	/* decimator clocks, bit n-1 */
+#define TABLA_A_CDC_CLK_OTHR_CTL	0x030A	/* 1 = ADC clock, 2 = CDC_CONN */
+#define TABLA_A_CDC_CONN_TX_B1_CTL	0x0393	/* DEC3 input 5:4, DEC4 7:6 */
+#define TABLA_A_CDC_CONN_TX_SB_B7_CTL	0x03A9	/* SLIM TX7: input 4:0, size 6:5 */
+
 /*
  * SLIMbus RX slave-port geometry (wcd9xxx-slimslave.h, Tabla): the DSP
  * requires channel numbers 128..255; the RX slave ports are 138..144 (7 of
@@ -133,6 +157,19 @@
 #define RAINIER_WCD_PORT_INT_CLR	(0x38 + RAINIER_WCD_RX_PORT_OFFSET / 8)
 #define RAINIER_WCD_PORT_INT_BIT	(1 << (RAINIER_WCD_RX_PORT_OFFSET % 8))
 #define RAINIER_WCD_PORT_INT_SOURCE	(0x60 + RAINIER_WCD_RX_PORT_OFFSET)
+
+/*
+ * The microphone's slave port: SLIM TX7 = port 6, channel 134.  The TX ports
+ * are 0..9 on channels 128..137, and CAF's AIF1 capture starts at TX7.
+ */
+#define RAINIER_WCD_TX_PORT		6
+#define RAINIER_WCD_TX_CH		(RAINIER_WCD_BASE_CH_NUM + RAINIER_WCD_TX_PORT)
+#define RAINIER_WCD_TX_PORT_CFG		(0x040 + RAINIER_WCD_TX_PORT)
+#define RAINIER_WCD_TX_PORT_CH_0	(0x100 + 4 * RAINIER_WCD_TX_PORT)
+#define RAINIER_WCD_TX_PORT_CH_1	(0x101 + 4 * RAINIER_WCD_TX_PORT)
+#define RAINIER_WCD_TX_INT_EN		0x30
+#define RAINIER_WCD_TX_INT_CLR		0x38
+#define RAINIER_WCD_TX_INT_SOURCE	(0x60 + RAINIER_WCD_TX_PORT)
 
 /* the speaker MCLK rate (msm8960.c TABLA_EXT_CLK_RATE) */
 #define RAINIER_WCD_MCLK_HZ		12288000
@@ -163,6 +200,13 @@ struct rainier_wcd9310 {
 	int	rx_bias_count;
 	int	ldo_h_count;
 	struct rainier_wcd_dai_ch rx;	/* the tabla_rx1 (AIF1_PB) channels */
+	struct {			/* the tabla_tx1 (AIF1_CAP) channel */
+		u16	ch_h;
+		u16	grph;
+		u32	rate;
+		bool	allocated;
+		bool	up;
+	} tx;
 };
 
 /*
@@ -645,12 +689,35 @@ static int wcd_close_slim_sch_rx(struct rainier_wcd9310 *wcd,
 	return ret;
 }
 
+/* Log register ranges of the codec as it holds them, one line each. */
+static void wcd_log_regs(struct rainier_wcd9310 *wcd, const u16 (*regs)[2], int cnt)
+{
+	char line[200];
+	unsigned int r, val;
+	int i, n;
+
+	for (i = 0; i < cnt; i++) {
+		n = 0;
+		for (r = regs[i][0]; r <= regs[i][1]; r++) {
+			if (regmap_read(wcd->regmap, r, &val))
+				n += scnprintf(line + n, sizeof(line) - n, " ??");
+			else
+				n += scnprintf(line + n, sizeof(line) - n, " %02x", val);
+		}
+		dev_info(&wcd->sdev->dev, "diag: 0x%03x:%s\n", regs[i][0], line);
+	}
+}
+
 /*
  * Two seconds into a stream, log what tells a silent speaker's cause: whether
  * the port still overflows (the codec does not take the samples) once the path
  * runs, the codec's registers from the port to the PAs, and the amplifier pin
  * as it reads back.
  */
+static bool diag;
+module_param(diag, bool, 0644);
+MODULE_PARM_DESC(diag, "log the codec's registers two seconds into playback");
+
 static void wcd_diag_work(struct work_struct *work)
 {
 	struct rainier_wcd9310 *wcd = container_of(to_delayed_work(work),
@@ -659,9 +726,7 @@ static void wcd_diag_work(struct work_struct *work)
 		{ 0x100, 0x10B }, { 0x3AE, 0x3B0 }, { 0x1A0, 0x1A3 }, { 0x1C6, 0x1E0 },
 		{ 0x2D0, 0x2DF }, { 0x300, 0x311 }, { 0x38B, 0x38E },
 	};
-	char line[200];
-	unsigned int r, val;
-	int i, n, st[3];
+	int i, st[3];
 
 	for (i = 0; i < ARRAY_SIZE(st); i++) {
 		wcd_ifd_write(wcd, RAINIER_WCD_PORT_INT_CLR, RAINIER_WCD_PORT_INT_BIT);
@@ -676,16 +741,7 @@ static void wcd_diag_work(struct work_struct *work)
 			    RAINIER_WCD_PORT_RX_CFG_BASE),
 		 slim_readb(wcd->ifd, RAINIER_WCD_REG_OFFSET +
 			    RAINIER_WCD_RX_PORT_REG_BASE));
-	for (i = 0; i < ARRAY_SIZE(regs); i++) {
-		n = 0;
-		for (r = regs[i][0]; r <= regs[i][1]; r++) {
-			if (regmap_read(wcd->regmap, r, &val))
-				n += scnprintf(line + n, sizeof(line) - n, " ??");
-			else
-				n += scnprintf(line + n, sizeof(line) - n, " %02x", val);
-		}
-		dev_info(&wcd->sdev->dev, "diag: 0x%03x:%s\n", regs[i][0], line);
-	}
+	wcd_log_regs(wcd, regs, ARRAY_SIZE(regs));
 	dev_info(&wcd->sdev->dev, "diag: amplifier pin reads back 0x%02x (bit 0 = on)\n",
 		 rainier_amp_readback());
 }
@@ -799,7 +855,8 @@ static int wcd_cfg_slim_sch_rx(struct rainier_wcd9310 *wcd,
 
 	rx->rate = rate;
 	rx->up = true;
-	schedule_delayed_work(&wcd->diag, 2 * HZ);
+	if (diag)
+		schedule_delayed_work(&wcd->diag, 2 * HZ);
 	dev_info(&wcd->sdev->dev,
 		 "SLIMbus RX: %u channel(s) at %u Hz defined + connected + activated\n",
 		 ch_cnt, rate);
@@ -953,19 +1010,266 @@ static struct snd_soc_dai_ops wcd_dai_ops = {
 	.shutdown		= wcd_dai_shutdown,
 };
 
-static struct snd_soc_dai_driver wcd_tabla_rx1_dai = {
-	.name = "tabla_rx1",
-	.playback = {
-		.stream_name = "AIF1 Playback",
-		.rates = SNDRV_PCM_RATE_8000_192000,
-		.formats = SNDRV_PCM_FMTBIT_S16_LE,
-		.rate_min = 8000,
-		.rate_max = 192000,
-		.channels_min = 1,
-		.channels_max = 2,
-	},
-	.ops = &wcd_dai_ops,
+/* ---- the tabla_tx1 DAI: the microphone, one channel on SLIM TX7 ---- */
+
+static void wcd_close_slim_sch_tx(struct rainier_wcd9310 *wcd)
+{
+	u32 sph = RAINIER_SLIM_PORT_HDL(wcd->sdev->laddr, RAINIER_SLIM_SRC,
+					RAINIER_WCD_TX_PORT);
+	int ret;
+
+	ret = rainier_slim_control_ch(wcd->tx.grph, RAINIER_SLIM_CH_REMOVE, true);
+	rainier_slim_disconnect_ports(&sph, 1);
+	wcd->tx.up = false;
+	/* the clocks wcd_cfg_slim_sch_tx() switched on; DAPM is done with them */
+	wcd_update_bits(wcd, TABLA_A_CDC_CLK_TX_CLK_EN_B1_CTL, 0x0C, 0x00);
+	wcd_update_bits(wcd, TABLA_A_CDC_CLK_OTHR_CTL, 0x04, 0x00);
+	dev_info(&wcd->sdev->dev, "SLIMbus TX: channel removed: %d\n", ret);
+}
+
+/* wcd9xxx_cfg_slim_sch_tx for the one port: the codec is the source. */
+static int wcd_cfg_slim_sch_tx(struct rainier_wcd9310 *wcd, unsigned int rate)
+{
+	struct rainier_slim_ch prop = {
+		.prot = RAINIER_SLIM_PROT_AUTO_ISO,
+		.baser = RAINIER_SLIM_RATE_4000HZ,
+		.dataf = 0,		/* SLIM_CH_DATAF_NOT_DEFINED */
+		.auxf = 0,		/* SLIM_CH_AUXF_NOT_APPLICABLE */
+		.ratem = rate / 4000,
+		.sampleszbits = 16,
+	};
+	u32 sph = RAINIER_SLIM_PORT_HDL(wcd->sdev->laddr, RAINIER_SLIM_SRC,
+					RAINIER_WCD_TX_PORT);
+	int ret;
+
+	ret = wcd_ifd_lookup(wcd);
+	if (ret)
+		return ret;
+	if (!wcd->tx.allocated) {
+		ret = rainier_slim_query_ch(RAINIER_WCD_TX_CH, &wcd->tx.ch_h);
+		if (ret)
+			return ret;
+		wcd->tx.allocated = true;
+	}
+
+	/* as for the speaker's port: clock its feed before the port opens */
+	ret = wcd_update_bits(wcd, TABLA_A_CDC_CLK_OTHR_CTL, 0x04, 0x04);
+	if (!ret)
+		ret = wcd_update_bits(wcd, TABLA_A_CDC_CLK_TX_CLK_EN_B1_CTL,
+				      0x0C, 0x0C);
+	if (!ret)
+		ret = wcd_ifd_write(wcd, RAINIER_WCD_TX_PORT_CH_0,
+				    1 << RAINIER_WCD_TX_PORT);
+	if (!ret)
+		ret = wcd_ifd_write(wcd, RAINIER_WCD_TX_PORT_CH_1, 0);
+	if (!ret)
+		ret = wcd_ifd_write(wcd, RAINIER_WCD_TX_PORT_CFG,
+				    RAINIER_WCD_SLAVE_PORT_WM |
+				    RAINIER_WCD_SLAVE_PORT_EN);
+	if (!ret)
+		ret = wcd_ifd_write(wcd, RAINIER_WCD_TX_INT_EN,
+				    1 << RAINIER_WCD_TX_PORT);
+	if (ret)
+		goto err_clk;
+
+	ret = rainier_slim_define_ch(&prop, &wcd->tx.ch_h, 1, true,
+				     &wcd->tx.grph);
+	if (ret)
+		goto err_clk;
+	ret = rainier_slim_connect_src(sph, wcd->tx.ch_h);
+	if (ret)
+		goto err_clk;
+	ret = rainier_slim_control_ch(wcd->tx.grph, RAINIER_SLIM_CH_ACTIVATE,
+				      true);
+	if (ret) {
+		rainier_slim_disconnect_ports(&sph, 1);
+		goto err_clk;
+	}
+	wcd->tx.rate = rate;
+	wcd->tx.up = true;
+	dev_info(&wcd->sdev->dev,
+		 "SLIMbus TX: channel %d at %u Hz defined + connected + activated\n",
+		 RAINIER_WCD_TX_CH, rate);
+	return 0;
+
+err_clk:
+	dev_err(&wcd->sdev->dev, "SLIMbus TX: channel setup failed %d\n", ret);
+	wcd_update_bits(wcd, TABLA_A_CDC_CLK_TX_CLK_EN_B1_CTL, 0x0C, 0x00);
+	wcd_update_bits(wcd, TABLA_A_CDC_CLK_OTHR_CTL, 0x04, 0x00);
+	return ret;
+}
+
+static int wcd_tx_get_channel_map(const struct snd_soc_dai *dai,
+				  unsigned int *tx_num, unsigned int *tx_slot,
+				  unsigned int *rx_num, unsigned int *rx_slot)
+{
+	if (!tx_num || !tx_slot)
+		return -EINVAL;
+	*tx_num = 1;
+	tx_slot[0] = RAINIER_WCD_TX_CH;
+	if (rx_num)
+		*rx_num = 0;
+	return 0;
+}
+
+static int wcd_tx_hw_params(struct snd_pcm_substream *substream,
+			    struct snd_pcm_hw_params *params,
+			    struct snd_soc_dai *dai)
+{
+	struct rainier_wcd9310 *wcd = wcd_of(dai->component);
+	unsigned int rate = params_rate(params), fs;
+	int ret;
+
+	if (!wcd)
+		return -ENODEV;
+	switch (rate) {
+	case 8000:	fs = 0; break;
+	case 16000:	fs = 1; break;
+	case 32000:	fs = 2; break;
+	case 48000:	fs = 3; break;
+	default:
+		return -EINVAL;
+	}
+	ret = wcd_update_bits(wcd, TABLA_A_CDC_TX3_CLK_FS_CTL, 0x07, fs);
+	if (!ret)
+		ret = wcd_update_bits(wcd, TABLA_A_CDC_TX4_CLK_FS_CTL, 0x07, fs);
+	if (ret)
+		return ret;
+	if (wcd->tx.up) {
+		if (wcd->tx.rate == rate)
+			return 0;
+		wcd_close_slim_sch_tx(wcd);
+	}
+	return wcd_cfg_slim_sch_tx(wcd, rate);
+}
+
+static void wcd_tx_shutdown(struct snd_pcm_substream *substream,
+			    struct snd_soc_dai *dai)
+{
+	struct rainier_wcd9310 *wcd = wcd_of(dai->component);
+
+	if (wcd && wcd->tx.up)
+		wcd_close_slim_sch_tx(wcd);
+}
+
+static const struct snd_soc_dai_ops wcd_tx_dai_ops = {
+	.get_channel_map	= wcd_tx_get_channel_map,
+	.hw_params		= wcd_tx_hw_params,
+	.shutdown		= wcd_tx_shutdown,
 };
+
+static struct snd_soc_dai_driver wcd_dais[] = {
+	{
+		.name = "tabla_rx1",
+		.playback = {
+			.stream_name = "AIF1 Playback",
+			.rates = SNDRV_PCM_RATE_8000_192000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+			.rate_min = 8000,
+			.rate_max = 192000,
+			.channels_min = 1,
+			.channels_max = 2,
+		},
+		.ops = &wcd_dai_ops,
+	},
+	{
+		.name = "tabla_tx1",
+		.capture = {
+			.stream_name = "AIF1 Capture",
+			.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 |
+				 SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_48000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+			.rate_min = 8000,
+			.rate_max = 48000,
+			.channels_min = 1,
+			.channels_max = 1,
+		},
+		.ops = &wcd_tx_dai_ops,
+	},
+};
+
+/* ---- the microphone path's DAPM events ---- */
+
+/* tabla_codec_enable_adc: hold the ADC's init bit around its power-up (BB10
+ * waits 1 ms before and after it lets go). */
+static int wcd_adc_event(struct snd_soc_dapm_widget *w,
+			 struct snd_kcontrol *kcontrol, int event)
+{
+	struct rainier_wcd9310 *wcd = wcd_of_widget(w);
+	unsigned int bit = w->shift == 3 ? 0x40 : 0x80;
+	int rc;
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		return wcd_update_bits(wcd, TABLA_A_TX_3_4_TEST_CTL, bit, bit);
+	case SND_SOC_DAPM_POST_PMU:
+		usleep_range(1000, 1100);
+		rc = wcd_update_bits(wcd, TABLA_A_TX_3_4_TEST_CTL, bit, 0);
+		usleep_range(1000, 1100);
+		return rc;
+	}
+	return 0;
+}
+
+/* tabla_codec_enable_dec: muted while the decimator starts and stops; the gain
+ * only takes effect when written with the decimator running. */
+static int wcd_dec_event(struct snd_soc_dapm_widget *w,
+			 struct snd_kcontrol *kcontrol, int event)
+{
+	static const u16 regs[][2] = {
+		{ 0x101, 0x101 }, { 0x108, 0x110 }, { 0x131, 0x139 },
+		{ 0x15D, 0x166 }, { 0x230, 0x23D }, { 0x302, 0x30A },
+		{ 0x393, 0x393 }, { 0x3A9, 0x3A9 },
+	};
+	struct rainier_wcd9310 *wcd = wcd_of_widget(w);
+	unsigned int bit = 1 << w->shift, val;
+	unsigned int off = 8 * (w->shift - 2);
+	int rc;
+
+	switch (event) {
+	case SND_SOC_DAPM_PRE_PMU:
+		rc = wcd_update_bits(wcd, TABLA_A_CDC_TX3_VOL_CTL_CFG + off, 1, 1);
+		if (!rc)
+			rc = wcd_update_bits(wcd, TABLA_A_CDC_CLK_TX_RESET_B1_CTL,
+					     bit, bit);
+		if (!rc)
+			rc = wcd_update_bits(wcd, TABLA_A_CDC_CLK_TX_RESET_B1_CTL,
+					     bit, 0);
+		return rc;
+	case SND_SOC_DAPM_POST_PMU:
+		rc = wcd_update_bits(wcd, TABLA_A_CDC_TX3_VOL_CTL_CFG + off, 1, 0);
+		if (!rc)
+			rc = regmap_read(wcd->regmap,
+					 TABLA_A_CDC_TX3_VOL_CTL_GAIN + off, &val);
+		if (!rc)
+			rc = regmap_write(wcd->regmap,
+					  TABLA_A_CDC_TX3_VOL_CTL_GAIN + off, val);
+		if (wcd->ifd_valid)
+			wcd_ifd_write(wcd, RAINIER_WCD_TX_INT_CLR,
+				      1 << RAINIER_WCD_TX_PORT);
+		return rc;
+	case SND_SOC_DAPM_PRE_PMD:
+		/* the path as it stood while it ran */
+		if (wcd->ifd_valid)
+			dev_info(&wcd->sdev->dev,
+				 "microphone path: SLIMbus TX port status %d (1 overflow, 2 underflow, 4 closed), cfg %d\n",
+				 slim_readb(wcd->ifd, RAINIER_WCD_REG_OFFSET +
+					    RAINIER_WCD_TX_INT_SOURCE),
+				 slim_readb(wcd->ifd, RAINIER_WCD_REG_OFFSET +
+					    RAINIER_WCD_TX_PORT_CFG));
+		wcd_log_regs(wcd, regs, ARRAY_SIZE(regs));
+		return wcd_update_bits(wcd, TABLA_A_CDC_TX3_VOL_CTL_CFG + off, 1, 1);
+	}
+	return 0;
+}
+
+/* tabla_codec_enable_micbias: the bias settles for 20 ms. */
+static int wcd_micbias_event(struct snd_soc_dapm_widget *w,
+			     struct snd_kcontrol *kcontrol, int event)
+{
+	usleep_range(20000, 20500);
+	return 0;
+}
 
 /* ---- the speaker DAPM widgets, routes and controls (CAF wcd9310.c, Tabla 2.x) ---- */
 
@@ -986,10 +1290,36 @@ static const struct snd_kcontrol_new wcd_rx5_mix1_inp1_mux =
 static const struct snd_kcontrol_new wcd_rx6_dsm_mux =
 	SOC_DAPM_ENUM("RX6 DSM MUX Mux", wcd_rx6_dsm_enum);
 
+static const char * const wcd_dec3_text[] = { "ZERO", "DMIC3", "ADC4" };
+static const char * const wcd_dec4_text[] = { "ZERO", "DMIC4", "ADC3" };
+static const char * const wcd_sb_tx7_text[] = {
+	"ZERO", "RMIX1", "RMIX2", "RMIX3", "RMIX4", "RMIX5", "RMIX6", "RMIX7",
+	"DEC1", "DEC2", "DEC3", "DEC4", "DEC5", "DEC6", "DEC7", "DEC8",
+	"DEC9", "DEC10"
+};
+
+static SOC_ENUM_SINGLE_DECL(wcd_dec3_enum, TABLA_A_CDC_CONN_TX_B1_CTL, 4,
+			    wcd_dec3_text);
+static SOC_ENUM_SINGLE_DECL(wcd_dec4_enum, TABLA_A_CDC_CONN_TX_B1_CTL, 6,
+			    wcd_dec4_text);
+static SOC_ENUM_SINGLE_DECL(wcd_sb_tx7_enum, TABLA_A_CDC_CONN_TX_SB_B7_CTL, 0,
+			    wcd_sb_tx7_text);
+
+static const struct snd_kcontrol_new wcd_dec3_mux =
+	SOC_DAPM_ENUM("DEC3 MUX Mux", wcd_dec3_enum);
+static const struct snd_kcontrol_new wcd_dec4_mux =
+	SOC_DAPM_ENUM("DEC4 MUX Mux", wcd_dec4_enum);
+static const struct snd_kcontrol_new wcd_sb_tx7_mux =
+	SOC_DAPM_ENUM("SLIM TX7 MUX Mux", wcd_sb_tx7_enum);
+
 /*
  * The card hangs its "Ext Spk Pos/Neg" speakers off LINEOUT2 / LINEOUT4 and
- * feeds RX_BIAS and LDO_H from its MCLK supply.  LDO_H is the microphone LDO:
- * nothing here uses it yet.
+ * feeds RX_BIAS and LDO_H from its MCLK supply.  LDO_H is the microphone LDO.
+ *
+ * The microphones, as BB10's codec sequences for the Q5 have them (paths
+ * 0x20103 and 0x20102 of its r094 audio library): AMIC4 with MIC BIAS2 and
+ * AMIC3 with MIC BIAS3, both biases on CFILT3.  The decimators and the SLIMbus
+ * port are the BlackBerry Classic's (bb2droid 0095), INFERRED for the Q5.
  */
 static const struct snd_soc_dapm_widget wcd_widgets[] = {
 	SND_SOC_DAPM_SUPPLY("RX_BIAS", SND_SOC_NOPM, 0, 0,
@@ -1024,6 +1354,32 @@ static const struct snd_soc_dapm_widget wcd_widgets[] = {
 			   SND_SOC_DAPM_PRE_PMD | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_OUTPUT("LINEOUT2"),
 	SND_SOC_DAPM_OUTPUT("LINEOUT4"),
+
+	/* the microphones: LDO_H (sequence 0) first, then filter, then bias */
+	SND_SOC_DAPM_SUPPLY("CDC_CONN", TABLA_A_CDC_CLK_OTHR_CTL, 2, 0, NULL, 0),
+	SND_SOC_DAPM_SUPPLY("ADC CLK", TABLA_A_CDC_CLK_OTHR_CTL, 1, 0, NULL, 0),
+	SND_SOC_DAPM_SUPPLY_S("MICB CFILT3", 1, TABLA_A_MICB_CFILT_3_CTL, 7, 0,
+			      NULL, 0),
+	SND_SOC_DAPM_SUPPLY_S("MIC BIAS2", 2, TABLA_A_MICB_2_CTL, 7, 0,
+			      wcd_micbias_event, SND_SOC_DAPM_POST_PMU),
+	SND_SOC_DAPM_SUPPLY_S("MIC BIAS3", 2, TABLA_A_MICB_3_CTL, 7, 0,
+			      wcd_micbias_event, SND_SOC_DAPM_POST_PMU),
+	SND_SOC_DAPM_INPUT("AMIC3"),
+	SND_SOC_DAPM_INPUT("AMIC4"),
+	SND_SOC_DAPM_ADC_E("ADC3", NULL, TABLA_A_TX_3_4_EN, 7, 0, wcd_adc_event,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU),
+	SND_SOC_DAPM_ADC_E("ADC4", NULL, TABLA_A_TX_3_4_EN, 3, 0, wcd_adc_event,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU),
+	SND_SOC_DAPM_MUX_E("DEC3 MUX", TABLA_A_CDC_CLK_TX_CLK_EN_B1_CTL, 2, 0,
+			   &wcd_dec3_mux, wcd_dec_event,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
+			   SND_SOC_DAPM_PRE_PMD),
+	SND_SOC_DAPM_MUX_E("DEC4 MUX", TABLA_A_CDC_CLK_TX_CLK_EN_B1_CTL, 3, 0,
+			   &wcd_dec4_mux, wcd_dec_event,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU |
+			   SND_SOC_DAPM_PRE_PMD),
+	SND_SOC_DAPM_MUX("SLIM TX7 MUX", SND_SOC_NOPM, 0, 0, &wcd_sb_tx7_mux),
+	SND_SOC_DAPM_AIF_OUT("SLIM TX7", NULL, 0, SND_SOC_NOPM, 0, 0),
 };
 
 static const struct snd_soc_dapm_route wcd_routes[] = {
@@ -1041,6 +1397,25 @@ static const struct snd_soc_dapm_route wcd_routes[] = {
 	{"LINEOUT4 DAC", NULL, "RX_BIAS"},
 	{"LINEOUT4 PA", NULL, "LINEOUT4 DAC"},
 	{"LINEOUT4", NULL, "LINEOUT4 PA"},
+
+	{"MIC BIAS2", NULL, "LDO_H"},
+	{"MIC BIAS2", NULL, "MICB CFILT3"},
+	{"MIC BIAS3", NULL, "LDO_H"},
+	{"MIC BIAS3", NULL, "MICB CFILT3"},
+	{"AMIC4", NULL, "MIC BIAS2"},
+	{"AMIC3", NULL, "MIC BIAS3"},
+	{"ADC4", NULL, "AMIC4"},
+	{"ADC4", NULL, "ADC CLK"},
+	{"ADC3", NULL, "AMIC3"},
+	{"ADC3", NULL, "ADC CLK"},
+	{"DEC3 MUX", "ADC4", "ADC4"},
+	{"DEC3 MUX", NULL, "CDC_CONN"},
+	{"DEC4 MUX", "ADC3", "ADC3"},
+	{"DEC4 MUX", NULL, "CDC_CONN"},
+	{"SLIM TX7 MUX", "DEC3", "DEC3 MUX"},
+	{"SLIM TX7 MUX", "DEC4", "DEC4 MUX"},
+	{"SLIM TX7", NULL, "SLIM TX7 MUX"},
+	{"AIF1 Capture", NULL, "SLIM TX7"},
 };
 
 /*
@@ -1050,6 +1425,7 @@ static const struct snd_soc_dapm_route wcd_routes[] = {
  */
 static const DECLARE_TLV_DB_SCALE(wcd_digital_gain, -8400, 100, 0);
 static const DECLARE_TLV_DB_SCALE(wcd_line_gain, 0, 7, 1);
+static const DECLARE_TLV_DB_SCALE(wcd_adc_gain, 0, 600, 0);
 
 static const struct snd_kcontrol_new wcd_controls[] = {
 	SOC_SINGLE_TLV("LINEOUT2 Volume", TABLA_A_RX_LINE_2_GAIN, 0, 12, 1,
@@ -1057,6 +1433,13 @@ static const struct snd_kcontrol_new wcd_controls[] = {
 	SOC_SINGLE_TLV("LINEOUT4 Volume", TABLA_A_RX_LINE_4_GAIN, 0, 12, 1,
 		       wcd_line_gain),
 	SOC_SINGLE_S8_TLV("RX5 Digital Volume", TABLA_A_CDC_RX5_VOL_CTL_B2_CTL,
+			  -84, 40, wcd_digital_gain),
+	/* BB10 runs ADC4 at 2 and ADC3 at 3 */
+	SOC_SINGLE_TLV("ADC3 Volume", TABLA_A_TX_3_4_EN, 5, 3, 0, wcd_adc_gain),
+	SOC_SINGLE_TLV("ADC4 Volume", TABLA_A_TX_3_4_EN, 1, 3, 0, wcd_adc_gain),
+	SOC_SINGLE_S8_TLV("DEC3 Volume", TABLA_A_CDC_TX3_VOL_CTL_GAIN,
+			  -84, 40, wcd_digital_gain),
+	SOC_SINGLE_S8_TLV("DEC4 Volume", TABLA_A_CDC_TX4_VOL_CTL_GAIN,
 			  -84, 40, wcd_digital_gain),
 };
 
@@ -1099,6 +1482,24 @@ static const struct {
 	/* 16-bit samples on every SLIMbus RX port */
 	{ TABLA_A_CDC_CONN_RX_SB_B1_CTL, 0xFF, 0xAA },
 	{ TABLA_A_CDC_CONN_RX_SB_B2_CTL, 0xFF, 0xAA },
+	/*
+	 * The microphones.  MIC BIAS2 and 3: the CAF bias setting (0x0A), an
+	 * external capacitor (bit 4 clear), on CFILT3 (bits 6:5 = 2), as BB10
+	 * writes them; CFILT3 at BB10's 0x90; LDO_H at 2.35 V (bb2droid's Q20
+	 * value: UNKNOWN on the Q5, BB10 only switches it on).
+	 */
+	{ TABLA_A_LDO_H_MODE_1, 0x0C, 0x04 },
+	{ TABLA_A_MICB_CFILT_3_VAL, 0xFC, 0x90 },
+	{ TABLA_A_MICB_2_INT_RBIAS, 0xFF, 0x24 },
+	{ TABLA_A_MICB_3_INT_RBIAS, 0xFF, 0x24 },
+	{ TABLA_A_MICB_2_CTL, 0x7F, 0x4B },
+	{ TABLA_A_MICB_3_CTL, 0x7F, 0x4B },
+	{ TABLA_A_CDC_CONN_TX_SB_B7_CTL, 0x60, 0x40 },	/* 16-bit samples */
+	/* high-pass on, its corner at 150 Hz */
+	{ TABLA_A_CDC_TX3_MUX_CTL, 0x38, 0x10 },
+	{ TABLA_A_CDC_TX4_MUX_CTL, 0x38, 0x10 },
+	{ TABLA_A_CDC_TX3_DMIC_CTL, 0x01, 0x01 },
+	{ TABLA_A_CDC_TX4_DMIC_CTL, 0x01, 0x01 },
 };
 
 static int wcd_bring_up_codec(struct rainier_wcd9310 *wcd)
@@ -1210,7 +1611,7 @@ static int rainier_wcd_probe(struct slim_device *sl)
 	rc = wcd_bring_up_codec(wcd);
 	if (rc)
 		return dev_err_probe(&sl->dev, rc, "codec bring-up failed\n");
-	dev_info(&sl->dev, "codec brought up, playback defaults written\n");
+	dev_info(&sl->dev, "codec brought up, playback and capture defaults written\n");
 
 	/* the tabla_rx1 DAI is the back end's codec DAI (the machine driver's
 	 * SLIMBUS_0_RX link binds it); the speaker-path DAPM widgets + the
@@ -1228,7 +1629,7 @@ static int rainier_wcd_probe(struct slim_device *sl)
 	comp->name = "rainier-wcd9310";
 
 	rc = snd_soc_register_component_c(comp, &rainier_wcd_component,
-					  &wcd_tabla_rx1_dai, 1);
+					  wcd_dais, ARRAY_SIZE(wcd_dais));
 	if (rc)
 		return dev_err_probe(&sl->dev, rc,
 				     "failed to register ASoC component\n");

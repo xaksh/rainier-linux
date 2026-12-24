@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<qnx xmlns="http://www.qnx.com/schemas/application/1.0">
+  <id>org.rainierlinux.startlinux</id>
+  <name>Start Linux</name>
+  <description>Starts Linux from the microSD card without a computer.</description>
+  <versionNumber>1.0.0</versionNumber>
+  <buildId>4</buildId>
+  <author>rainier-linux</author>
+  <platformArchitecture>armle-v7</platformArchitecture>
+  <initialWindow><systemChrome>none</systemChrome></initialWindow>
+  <icon><image>icon.png</image></icon>
+  <asset path="start-linux-app" entry="true" type="Qnx/Elf">start-linux-app</asset>
+  <asset path="icon.png">icon.png</asset>
+  <asset path="start-linux.sh">start-linux.sh</asset>
+  <asset path="pmem-object" type="Qnx/Elf">pmem-object</asset>
+  <asset path="tzwdt-state" type="Qnx/Elf">tzwdt-state</asset>
+  <asset path="handoff-loader" type="Qnx/Elf">handoff-loader</asset>
+  <asset path="FONT-LICENSE.txt">FONT-LICENSE.txt</asset>
+  <permission system="true">run_native</permission>
+</qnx>

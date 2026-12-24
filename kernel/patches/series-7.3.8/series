@@ -6,3 +6,4 @@
 06-msm8960-dtsi-mmcc-label.patch
 07-mmci-qcom-pio-fixes.patch
 08-pmic8xxx-keypad-bb10-handoff.patch
+09-chipidea-stop-at-shutdown.patch

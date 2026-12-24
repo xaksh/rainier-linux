@@ -75,6 +75,29 @@ SYM_CODE_START(rainier_secondary_entry)
 	b	secondary_startup_arm
 SYM_CODE_END(rainier_secondary_entry)
 
+/*
+ * The way back: CPU1 leaves Linux for the park stub, which handoff-loader left
+ * in the park page and nothing overwrites (CPU hotplug, kexec). Entered from
+ * _soft_restart() at its physical address, MMU and caches off, A/I/F masked.
+ * The stub wants r7 = park page PA; its words were reset by cpu_die.
+ */
+	.align	5
+SYM_CODE_START(rainier_secondary_repark)
+	adr	r4, 3f
+	ldmia	r4, {r5, r6}
+	sub	r4, r4, r5			@ phys - virt
+	add	r6, r6, r4			@ &rainier_smp_boot (PA)
+	ldr	r7, [r6, #Q20B_TRACE_PA]
+	sub	r7, r7, #Q20S_OFFSET		@ the park page
+	mov	r0, #0
+	mcr	p15, 0, r0, c8, c7, 0		@ TLBIALL
+	mcr	p15, 0, r0, c7, c5, 0		@ ICIALLU
+	mcr	p15, 0, r0, c7, c5, 6		@ BPIALL
+	dsb
+	isb
+	bx	r7
+SYM_CODE_END(rainier_secondary_repark)
+
 	.align	2
 3:	.long	.
 	.long	rainier_smp_boot

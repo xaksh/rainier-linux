@@ -4,8 +4,9 @@
 #
 # Replaces the manual, per-step sequence with a fixed, repeatable procedure:
 #
-#   1. stage      scp the three BB10 tools + the boot bundle to /tmp/rainier-diag
-#                 and pathtrust each executable before first execution.
+#   1. stage      scp the boot bundle to RAM (/dev/shmem) and pathtrust the three
+#                 BB10 tools before first execution. The tools are those of the
+#                 installed Start Linux app (scripts/install-bb10-app.sh app).
 #   2. reserve    pmem-object reserve bb2droid_trace / bb2droid_park.
 #   3. export     tzwdt-state export, re-running until bide's stock pet lands
 #                 token=MATCH (waiting left_s+5 s per try when UNVERIFIED).
@@ -13,10 +14,9 @@
 #                 LM3585 / SDCC3 rails must be active at the jump).
 #   5. fire       the chained SD-read + fresh export + handoff-loader one-liner.
 #
-# Device access goes through the *Windows* OpenSSH client (ssh.exe / scp.exe,
+# Device access goes through the *Windows* OpenSSH client (ssh.exe,
 # the `bbq5` host alias in %USERPROFILE%\.ssh\config) invoked from WSL, because
-# WSL's own sshd config does not define bbq5. Source paths are converted with
-# wslpath so scp.exe sees Windows paths.
+# WSL's own ssh config does not define bbq5.
 #
 # Usage (from the repo root, in an interactive terminal):
 #   wsl -d Ubuntu-24.04 -e bash -lc "cd '$(pwd)' && bash scripts/fire-q5-handoff.sh"
@@ -25,45 +25,44 @@ set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 BB10="$REPO/artifacts/rainier-sysadmin/bb10"
-STAGE=/tmp/rainier-diag            # on the handset; /tmp is RAM, re-staged every boot
+# On the handset. Data goes to /dev/shmem (RAM). Not /tmp: a folder below it lands on
+# the internal eMMC (docs/BB10-APP.md). BB10 runs no programs from /dev/shmem.
+APP=/apps/org.rainierlinux.startlinux.testDev__startlinuxc0c444c4/native
+STAGE=/dev/shmem/rainier-          # start of the file names; tzwdt-state accepts no other
 PMEM_BASE=0xbfefb000               # bb2droid_trace
 PARK_BASE=0xbff7b000               # bb2droid_park
 MIN_LEFT_S=60
 
 ssh_bb()  { ssh.exe -o ConnectTimeout=10 bbq5 "$@"; }
-winpath() { wslpath -w "$1"; }
 step()    { printf '\n=== %s ===\n' "$*"; }
 die()     { echo "ERROR: $*" >&2; exit 1; }
 
 # ---------------------------------------------------------------- 0. prereqs
 step "prerequisites"
 command -v ssh.exe  >/dev/null 2>&1 || die "ssh.exe not found (Windows OpenSSH must be on the WSL PATH)"
-command -v scp.exe  >/dev/null 2>&1 || die "scp.exe not found (Windows OpenSSH must be on the WSL PATH)"
-command -v wslpath  >/dev/null 2>&1 || die "wslpath not found"
 [[ -f "$BB10/rainier-boot.bundle" ]] || die "missing bundle: $BB10/rainier-boot.bundle"
-for t in pmem-object tzwdt-state handoff-loader; do
-    [[ -f "$BB10/$t" ]] || die "missing tool: $BB10/$t"
-done
 ssh_bb 'echo ok' >/dev/null 2>&1 || die "handset not reachable via ssh bbq5 (is it on BB10 and awake?)"
-echo "bundle + tools present; handset reachable"
+for t in pmem-object tzwdt-state handoff-loader; do
+    here="$(cksum < "$BB10/$t")" || die "missing tool: $BB10/$t"
+    [[ "$(ssh_bb "cksum < $APP/$t" 2>/dev/null </dev/null | tr -d '\r' | awk '{print $1,$2}')" == "$(awk '{print $1,$2}' <<<"$here")" ]] \
+        || die "$t in the Start Linux app is missing or not this build: run build-bb10-app.sh and install-bb10-app.sh app"
+done
+echo "bundle present; handset reachable; tools installed"
 
 # ------------------------------------------------------------------ 1. stage
-step "stage tools + bundle"
-ssh_bb "mkdir -p $STAGE"                                            || die "mkdir $STAGE failed"
-scp.exe "$(winpath "$BB10/pmem-object")" \
-        "$(winpath "$BB10/tzwdt-state")" \
-        "$(winpath "$BB10/handoff-loader")" "bbq5:$STAGE/"          || die "scp tools failed"
-ssh_bb "chmod +x $STAGE/pmem-object $STAGE/tzwdt-state $STAGE/handoff-loader \
-        && /proc/boot/pathtrust '!$STAGE/pmem-object' \
-        && /proc/boot/pathtrust '!$STAGE/tzwdt-state' \
-        && /proc/boot/pathtrust '!$STAGE/handoff-loader'"           || die "chmod/pathtrust failed"
-scp.exe "$(winpath "$BB10/rainier-boot.bundle")" "bbq5:$STAGE/"     || die "scp bundle failed"
-echo "staged to $STAGE"
+step "stage bundle, trust tools"
+ssh_bb "/proc/boot/pathtrust '!$APP/pmem-object' \
+        && /proc/boot/pathtrust '!$APP/tzwdt-state' \
+        && /proc/boot/pathtrust '!$APP/handoff-loader'"             || die "pathtrust failed"
+ssh_bb "cat > ${STAGE}boot.bundle" < "$BB10/rainier-boot.bundle"    || die "copying the bundle failed"
+[[ "$(ssh_bb "cksum < ${STAGE}boot.bundle" </dev/null | tr -d '\r' | awk '{print $1,$2}')" \
+   == "$(cksum < "$BB10/rainier-boot.bundle" | awk '{print $1,$2}')" ]] || die "the bundle copy differs"
+echo "staged to ${STAGE}boot.bundle (RAM)"
 
 # ---------------------------------------------------------------- 2. reserve
 step "reserve preserved memory"
-res="$(ssh_bb "$STAGE/pmem-object reserve bb2droid_trace 80000 \
-               && $STAGE/pmem-object reserve bb2droid_park 1000" 2>&1)"
+res="$(ssh_bb "$APP/pmem-object reserve bb2droid_trace 80000 \
+               && $APP/pmem-object reserve bb2droid_park 1000" 2>&1)"
 printf '%s\n' "$res" | grep -E 'PMEM RESULT' || true
 # Fresh reserve -> "rc=0 RESERVED"; already-reserved -> "rc=0 RESERVE-EXISTING".
 # Both are rc=0 success, so key the check on "PMEM RESULT rc=0", not the suffix.
@@ -76,7 +75,7 @@ step "export TZ watchdog state (waiting for bide's pet until MATCH)"
 attempt=0
 while true; do
     attempt=$((attempt+1))
-    out="$(ssh_bb "$STAGE/tzwdt-state export $STAGE/tzwdt.state" 2>&1)"
+    out="$(ssh_bb "$APP/tzwdt-state export ${STAGE}tzwdt.state" 2>&1)"
     token="$(printf '%s\n' "$out" | grep -o 'token=[A-Z]*' | tail -1 | cut -d= -f2)"
     left_s="$(printf '%s\n' "$out" | grep -o 'left_s=[0-9.]*' | tail -1 | cut -d= -f2)"
     echo "  attempt $attempt: token=${token:-?} left_s=${left_s:-?}"
@@ -103,11 +102,11 @@ fi
 step "fire"
 ssh_bb "(dd if=/dev/emmc/sd0 of=/dev/null bs=65536 count=4096 >/dev/null 2>&1 &) \
         && sleep 1 \
-        && $STAGE/tzwdt-state export $STAGE/tzwdt.state \
-        && $STAGE/handoff-loader handoff --min-left-s $MIN_LEFT_S \
-             --blob $STAGE/rainier-boot.bundle \
+        && $APP/tzwdt-state export ${STAGE}tzwdt.state \
+        && $APP/handoff-loader handoff --min-left-s $MIN_LEFT_S \
+             --blob ${STAGE}boot.bundle \
              --pmem-base $PMEM_BASE --park-base $PARK_BASE \
-             --tzwdt-state $STAGE/tzwdt.state"
+             --tzwdt-state ${STAGE}tzwdt.state"
 fire_rc=$?
 echo
 echo "(ssh exit $fire_rc — 'Connection reset' / 255 after 't1 READY' is the success signature)"

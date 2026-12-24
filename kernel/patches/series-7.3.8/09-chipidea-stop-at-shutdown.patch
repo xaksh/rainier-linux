@@ -1,0 +1,36 @@
+Stop the USB device controller at shutdown.
+
+A restart through kexec keeps the memory and the clocks, so a controller that
+still runs would go on writing received packets into memory the next kernel
+owns. ci_hdrc has no shutdown callback; flush the endpoints and clear RS, as
+hw_device_reset() does before its reset. The next driver resets it.
+
+--- a/drivers/usb/chipidea/core.c
++++ b/drivers/usb/chipidea/core.c
+@@ -1477,9 +1477,26 @@
+ 	SET_RUNTIME_PM_OPS(ci_runtime_suspend, ci_runtime_resume, NULL)
+ };
+ 
++static void ci_hdrc_shutdown(struct platform_device *pdev)
++{
++	struct ci_hdrc *ci = platform_get_drvdata(pdev);
++	int i;
++
++	if (!ci || ci->in_lpm)
++		return;
++	disable_irq(ci->irq);
++	hw_write(ci, OP_USBINTR, ~0, 0);
++	hw_write(ci, OP_ENDPTFLUSH, ~0, ~0);
++	for (i = 0; i < 1000 && hw_read(ci, OP_ENDPTFLUSH, ~0); i++)
++		udelay(1);
++	hw_write(ci, OP_USBCMD, USBCMD_RS, 0);
++	mdelay(2);
++}
++
+ static struct platform_driver ci_hdrc_driver = {
+ 	.probe	= ci_hdrc_probe,
+ 	.remove = ci_hdrc_remove,
++	.shutdown = ci_hdrc_shutdown,
+ 	.driver	= {
+ 		.name	= "ci_hdrc",
+ 		.pm	= &ci_pm_ops,

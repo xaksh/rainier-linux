@@ -12,20 +12,23 @@ This guide walks through launching `rainier-boot.bundle` from a **rooted BlackBe
 
 ---
 
-## 2. Stage Binaries on BB10 (`/tmp/rainier-diag`)
+## 2. Stage on BB10
+
+**Do not use `/tmp` on BB10.** It starts as a link to RAM, but a folder made below it
+lands on the internal storage (`/dev/emmc/user0`; VERIFIED 2026-12-25 with `df -n`).
+Data goes to `/dev/shmem`. BB10 refuses to run programs from there, so the tools are
+those of the installed Start Linux app ([BB10-APP.md](BB10-APP.md)).
 
 > [!IMPORTANT]
-> **CRITICAL BB10 `pathtrust` Rule:** Always run `/proc/boot/pathtrust "!/tmp/rainier-diag/<binary>"` **BEFORE** executing a newly uploaded binary. If you execute it before running `pathtrust`, QNX caches `Operation not permitted` for that path until copied to a brand-new filename.
+> **CRITICAL BB10 `pathtrust` Rule:** Always run `/proc/boot/pathtrust "!<binary>"` **BEFORE** the first start of a new binary. If you execute it first, QNX caches `Operation not permitted` for that path until copied to a brand-new filename.
+
+`$APP` below stands for `/apps/org.rainierlinux.startlinux.testDev__startlinuxc0c444c4/native`; write it out.
 
 ```bash
-ssh bbq5 "mkdir -p /tmp/rainier-diag"
-scp artifacts/rainier-sysadmin/bb10/{pmem-object,tzwdt-state,handoff-loader,rainier-boot.bundle} \
-    bbq5:/tmp/rainier-diag/
-
-ssh bbq5 "chmod +x /tmp/rainier-diag/pmem-object /tmp/rainier-diag/tzwdt-state /tmp/rainier-diag/handoff-loader && \
-  /proc/boot/pathtrust '!/tmp/rainier-diag/pmem-object' && \
-  /proc/boot/pathtrust '!/tmp/rainier-diag/tzwdt-state' && \
-  /proc/boot/pathtrust '!/tmp/rainier-diag/handoff-loader'"
+ssh bbq5 "/proc/boot/pathtrust '!$APP/pmem-object' && \
+  /proc/boot/pathtrust '!$APP/tzwdt-state' && \
+  /proc/boot/pathtrust '!$APP/handoff-loader'"
+ssh bbq5 "cat > /dev/shmem/rainier-boot.bundle" < artifacts/rainier-sysadmin/bb10/rainier-boot.bundle
 ```
 
 ---
@@ -34,12 +37,12 @@ ssh bbq5 "chmod +x /tmp/rainier-diag/pmem-object /tmp/rainier-diag/tzwdt-state /
 
 1. **Reserve `bb2droid_trace` (`0xbfefb000`, 512 KiB) and `bb2droid_park` (`0xbff7b000`, 4 KiB):**
    ```bash
-   ssh bbq5 "/tmp/rainier-diag/pmem-object reserve bb2droid_trace 80000 && \
-             /tmp/rainier-diag/pmem-object reserve bb2droid_park 1000"
+   ssh bbq5 "$APP/pmem-object reserve bb2droid_trace 80000 && \
+             $APP/pmem-object reserve bb2droid_park 1000"
    ```
 2. **Export `bide-msm8x60`'s TrustZone watchdog state:**
    ```bash
-   ssh bbq5 "/tmp/rainier-diag/tzwdt-state export /tmp/rainier-diag/tzwdt.state"
+   ssh bbq5 "$APP/tzwdt-state export /dev/shmem/rainier-tzwdt.state"
    ```
    Verify the output ends with **`TZWDT RESULT rc=0 EXPORTED token=MATCH`** and **`left_s > 60`**. (If `left_s < 60`, wait ~60 s for `bide`'s next stock pet and re-run `tzwdt-state export`.)
 
@@ -52,12 +55,12 @@ ssh bbq5 "chmod +x /tmp/rainier-diag/pmem-object /tmp/rainier-diag/tzwdt-state /
 ```bash
 ssh bbq5 '(dd if=/dev/emmc/sd0 of=/dev/null bs=65536 count=4096 >/dev/null 2>&1 &) && \
   sleep 1 && \
-  /tmp/rainier-diag/handoff-loader handoff \
+  $APP/handoff-loader handoff \
     --min-left-s 60 \
-    --blob /tmp/rainier-diag/rainier-boot.bundle \
+    --blob /dev/shmem/rainier-boot.bundle \
     --pmem-base 0xbfefb000 \
     --park-base 0xbff7b000 \
-    --tzwdt-state /tmp/rainier-diag/tzwdt.state'
+    --tzwdt-state /dev/shmem/rainier-tzwdt.state'
 ```
 
 Your SSH session will disconnect cleanly (`Connection reset`) as CPU0 jumps to Linux.
@@ -88,7 +91,7 @@ Because `ramoops@bff3b000` lives inside BB10's `/preservedmem`, the entire Linux
 Before launching another handoff, upload `pmem-object` and dump the previous Linux console log from `0xbff57000`:
 
 ```bash
-ssh bbq5 "/tmp/rainier-diag/pmem-object read pa:bff57000:6000 4800 1000"
+ssh bbq5 "$APP/pmem-object read pa:bff57000:6000 4800 1000"
 ```
 
 This is exactly how we caught the 41-minute `rcu_preempt` stall / PM8922 unclaimed-IRQ storm (`pmirq 207`/`208`).

@@ -171,6 +171,8 @@
 #include <linux/workqueue.h>
 #include <linux/jiffies.h>
 #include <linux/ktime.h>
+#include <linux/kexec.h>
+#include <linux/reboot.h>
 #include <linux/math64.h>
 #include <linux/sched.h>
 #include <linux/ioctl.h>
@@ -3038,6 +3040,27 @@ static int __init q20_fb_setup(char *p)
 }
 early_param("q20_fb", q20_fb_setup);
 
+/*
+ * kexec: the next kernel takes over a running picture (the video chain), as
+ * this one did from BB10. The scanout stays on; a blanked panel is woken.
+ */
+static int q20_fb_reboot(struct notifier_block *nb, unsigned long code, void *cmd)
+{
+	struct q20_fb_dev *q = &q20fb;
+
+	if (!kexec_in_progress || !q->video_on)
+		return NOTIFY_DONE;
+	cancel_delayed_work_sync(&q->unblank_work);
+	mutex_lock(&q->lock);
+	q20_fb_do_unblank(q);
+	mutex_unlock(&q->lock);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block q20_fb_reboot_nb = {
+	.notifier_call = q20_fb_reboot,
+};
+
 static int __init q20_fb_init(void)
 {
 	struct q20_fb_dev *q = &q20fb;
@@ -3099,6 +3122,7 @@ static int __init q20_fb_init(void)
 		q20_fb_mode, q->fb.phys, q->shadow.phys, q->cmd.phys);
 	if (!strcmp(q20_fb_mode, "manual"))
 		return 0;
+	register_reboot_notifier(&q20_fb_reboot_nb);
 	strscpy(q->chain, q20_fb_mode, sizeof(q->chain));
 	schedule_delayed_work(&q->boot_work,
 			      msecs_to_jiffies(q20_fb_delay_ms < 0 ? 0 : q20_fb_delay_ms));

@@ -31,6 +31,12 @@
 #define RAINIER_PARK_END	0xBFFF7000UL
 
 extern void rainier_secondary_entry(void);
+extern void rainier_secondary_repark(void);
+/* arch/arm/kernel/reboot.c: caches and MMU off, then a physical address */
+extern void _soft_restart(unsigned long addr, bool disable_l2);
+
+/* The park stub's first instruction: mrc p15, 0, r0, c1, c0, 0 */
+#define RAINIER_STUB_WORD0	0xee110f10
 
 struct rainier_smp_boot_words {
 	u32 trace_pa;
@@ -338,6 +344,45 @@ static int rainier_smp_boot_secondary(unsigned int cpu, struct task_struct *idle
 	return 0;
 }
 
+#ifdef CONFIG_HOTPLUG_CPU
+/* The stub is code we do not own: go back into it only if it is still there. */
+static bool rainier_smp_can_disable(unsigned int cpu)
+{
+	return cpu == 1 && rainier_smp_park && rainier_smp_boot.trace_pa &&
+	       rpark_rd(0) == RAINIER_STUB_WORD0 &&
+	       rpark_rd(Q20K_MAGIC) == Q20K_MAGIC_VALUE;
+}
+
+/*
+ * On CPU1, IRQs off: back into the park stub, the state BB10's handoff left
+ * CPU1 in. That is also what the next kernel (kexec) expects to find.
+ */
+static void rainier_smp_cpu_die(unsigned int cpu)
+{
+	writel_relaxed(0, rainier_smp_park + Q20K_RELEASE);
+	writel_relaxed(0, rainier_smp_park + Q20K_STATE);
+	writel_relaxed(0, rainier_smp_park + Q20K_LOOKS);
+	rainier_smp_stage(Q20S_ST_DYING);
+	_soft_restart(__pa_symbol(rainier_secondary_repark), false);
+}
+
+static int rainier_smp_cpu_kill(unsigned int cpu)
+{
+	int i;
+
+	for (i = 0; i < 1000 && rpark_rd(Q20K_STATE) != Q20K_PARKED; i++)
+		usleep_range(500, 1000);
+	if (rainier_smp_stub_alive()) {
+		rainier_smp_log_park("CPU1 did not come back to the stub");
+		rainier_smp_lost = true;
+		return 0;
+	}
+	pr_info("rainier-smp: CPU1 parked again (looks %u -> %u)\n",
+		rainier_smp_looks_before, rainier_smp_looks_after);
+	return 1;
+}
+#endif
+
 static void __init rainier_smp_prepare_cpus(unsigned int max_cpus)
 {
 	if (rainier_smp_mode == RAINIER_SMP_OFF) {
@@ -374,6 +419,11 @@ static const struct smp_operations rainier_smp_ops __initconst = {
 	.smp_prepare_cpus	= rainier_smp_prepare_cpus,
 	.smp_secondary_init	= rainier_smp_secondary_init,
 	.smp_boot_secondary	= rainier_smp_boot_secondary,
+#ifdef CONFIG_HOTPLUG_CPU
+	.cpu_die		= rainier_smp_cpu_die,
+	.cpu_kill		= rainier_smp_cpu_kill,
+	.cpu_can_disable	= rainier_smp_can_disable,
+#endif
 };
 CPU_METHOD_OF_DECLARE(qcom_rainier_smp, "qcom,rainier-park-smp", &rainier_smp_ops);
 

@@ -51,6 +51,7 @@
 #define Q20S_ST_C		0x10
 #define Q20S_ST_DRAINED		0x12
 #define Q20S_ST_SYNCED		0x13
+#define Q20S_ST_DYING		0x20	/* cpu_die: on its way back to the stub */
 #define Q20S_ST_WRONG_CORE	0xE1
 
 /* struct rainier_smp_boot_words */

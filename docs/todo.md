@@ -11,6 +11,8 @@
 - [x] **ZeroTier `1.16.2` ONLINE** over `wlan0`
 - [x] **720×720 X11 + i3 Desktop + Q5 Keymap:** `Xorg` (`/dev/fb0`), `i3-wm`, `i3status`, `rofi`, `xfce4-terminal`, plus `/root/.Xmodmap` (`Esc`, `Tab`, `Ctrl`, Arrows, `- _ / \ : ; | ~`)
 
+- [x] **Restart into a new kernel without BB10 (kexec, 2026-12-24):** `scripts/kexec-q5.sh` / `q5-kexec`, 7 of 7 restarts, about 16 s each; also CPU1 hotplug. See `docs/KEXEC.md`. Open: a hang during the jump was never provoked.
+
 ## Next Up (Current Session)
 - [x] **Fast/reliable `apt` path:** Installed via USB NCM HTTP/CONNECT proxy tunnel (`426 Mbps`)
 - [x] **ZeroTier:** Installed `zerotier-one 1.16.2` (`armhf`, Debian `trixie` repo) — ready to start (`zerotier-one -d`) and join network once Wi-Fi is up

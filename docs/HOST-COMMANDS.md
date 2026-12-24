@@ -50,13 +50,24 @@ wsl -d Ubuntu-24.04 -e bash -lc "cd '/mnt/c/path/to/rainier-linux' && bash scrip
 - Kernel cmdline knobs live in `CMDLINE` inside `scripts/pack-q5-bundle.sh`
   (e.g. `rainier.audio=state`); ATAGs are rebuilt from it every pack.
 
-## 4. Stage tools on BB10 (repeat after EVERY BB10 boot — `/tmp` is RAM)
+**Linux already running with kexec?** Skip sections 4 to 6: `bash scripts/kexec-q5.sh`
+in WSL copies the new kernel and its modules and restarts into it in about 16 s.
+See [KEXEC.md](KEXEC.md).
+
+## 4. Stage on BB10 (repeat after EVERY BB10 boot)
+
+**Do not use `/tmp` on BB10.** It starts as a link to RAM, but a folder made below it
+lands on the internal storage (`/dev/emmc/user0`; VERIFIED 2026-12-25 with `df -n`).
+Data goes to `/dev/shmem`. BB10 refuses to run programs from there, so the tools are
+those of the installed Start Linux app ([BB10-APP.md](BB10-APP.md)).
+
+In the commands below `$APP` stands for
+`/apps/org.rainierlinux.startlinux.testDev__startlinuxc0c444c4/native`; write it out.
+`scripts/fire-q5-handoff.sh` does sections 4 to 6 by itself.
 
 ```bat
-ssh bbq5 "mkdir -p /tmp/rainier-diag"
-scp "artifacts\rainier-sysadmin\bb10\pmem-object" "artifacts\rainier-sysadmin\bb10\tzwdt-state" "artifacts\rainier-sysadmin\bb10\handoff-loader" bbq5:/tmp/rainier-diag/
-ssh bbq5 "chmod +x /tmp/rainier-diag/pmem-object /tmp/rainier-diag/tzwdt-state /tmp/rainier-diag/handoff-loader && /proc/boot/pathtrust '!/tmp/rainier-diag/pmem-object' && /proc/boot/pathtrust '!/tmp/rainier-diag/tzwdt-state' && /proc/boot/pathtrust '!/tmp/rainier-diag/handoff-loader'"
-scp "artifacts\rainier-sysadmin\bb10\rainier-boot.bundle" bbq5:/tmp/rainier-diag/
+ssh bbq5 "/proc/boot/pathtrust '!$APP/pmem-object' && /proc/boot/pathtrust '!$APP/tzwdt-state' && /proc/boot/pathtrust '!$APP/handoff-loader'"
+ssh bbq5 "cat > /dev/shmem/rainier-boot.bundle" < "artifacts\rainier-sysadmin\bb10\rainier-boot.bundle"
 ```
 
 - **pathtrust each binary BEFORE its first execution** — executing first makes
@@ -68,8 +79,8 @@ scp "artifacts\rainier-sysadmin\bb10\rainier-boot.bundle" bbq5:/tmp/rainier-diag
 ## 5. Reserve preserved memory + export the TZ watchdog state
 
 ```bat
-ssh bbq5 "/tmp/rainier-diag/pmem-object reserve bb2droid_trace 80000 && /tmp/rainier-diag/pmem-object reserve bb2droid_park 1000"
-ssh bbq5 "/tmp/rainier-diag/tzwdt-state export /tmp/rainier-diag/tzwdt.state"
+ssh bbq5 "$APP/pmem-object reserve bb2droid_trace 80000 && $APP/pmem-object reserve bb2droid_park 1000"
+ssh bbq5 "$APP/tzwdt-state export /dev/shmem/rainier-tzwdt.state"
 ```
 
 - Reserves must end `PMEM RESULT rc=0 RESERVED` (×2).
@@ -104,7 +115,7 @@ Ask the user to **tap the Power button** on the handset right before firing
 (the panel/LM3585 do not re-light from a PPS wakeup message), then:
 
 ```bat
-ssh bbq5 "(dd if=/dev/emmc/sd0 of=/dev/null bs=65536 count=4096 >/dev/null 2>&1 &) && sleep 1 && /tmp/rainier-diag/handoff-loader handoff --min-left-s 60 --blob /tmp/rainier-diag/rainier-boot.bundle --pmem-base 0xbfefb000 --park-base 0xbff7b000 --tzwdt-state /tmp/rainier-diag/tzwdt.state"
+ssh bbq5 "(dd if=/dev/emmc/sd0 of=/dev/null bs=65536 count=4096 >/dev/null 2>&1 &) && sleep 1 && $APP/handoff-loader handoff --min-left-s 60 --blob /dev/shmem/rainier-boot.bundle --pmem-base 0xbfefb000 --park-base 0xbff7b000 --tzwdt-state /dev/shmem/rainier-tzwdt.state"
 ```
 
 Success looks like: blob `header check: OK` with the checksum/id from the pack
@@ -143,7 +154,7 @@ layout: `[record 0xC000 @ 0xbff3b000][console 0x30000][pmsg 0x4000]`.
 `0`..`3f000`, hex, step `0x1000`) — requires §4 staged:
 
 ```bat
-ssh bbq5 "for a in 0 1000 2000 3000 4000 5000 6000 7000 8000 9000 a000 b000 c000 d000 e000 f000 10000 11000 12000 13000 14000 15000 16000 17000 18000 19000 1a000 1b000 1c000 1d000 1e000 1f000 20000 21000 22000 23000 24000 25000 26000 27000 28000 29000 2a000 2b000 2c000 2d000 2e000 2f000 30000 31000 32000 33000 34000 35000 36000 37000 38000 39000 3a000 3b000 3c000 3d000 3e000 3f000; do /tmp/rainier-diag/pmem-object read pa:bff3b000:40000 $a 1000; done" > artifacts\rainier-sysadmin\bb10\ramoops-bootNN-dump.txt
+ssh bbq5 "for a in 0 1000 2000 3000 4000 5000 6000 7000 8000 9000 a000 b000 c000 d000 e000 f000 10000 11000 12000 13000 14000 15000 16000 17000 18000 19000 1a000 1b000 1c000 1d000 1e000 1f000 20000 21000 22000 23000 24000 25000 26000 27000 28000 29000 2a000 2b000 2c000 2d000 2e000 2f000 30000 31000 32000 33000 34000 35000 36000 37000 38000 39000 3a000 3b000 3c000 3d000 3e000 3f000; do $APP/pmem-object read pa:bff3b000:40000 $a 1000; done" > artifacts\rainier-sysadmin\bb10\ramoops-bootNN-dump.txt
 ```
 
 Rename `bootNN` per crashed boot (e.g. `ramoops-boot42-dump.txt`).
@@ -166,7 +177,8 @@ wsl -d Ubuntu-24.04 -e python3 "/mnt/c/path/to/rainier-linux/artifacts/rainier-s
 ## Gotchas (quick list)
 
 - `Connection reset` + exit 255 from §6 = **success**, not failure.
-- BB10 `/tmp` is RAM: re-stage and pathtrust after every BB10 boot.
+- BB10 `/tmp/<folder>` is internal storage, `/dev/shmem` is RAM: re-stage there and
+  pathtrust after every BB10 boot.
 - pathtrust before first execution of each binary (else QNX caches denial).
 - tzwdt export `token=UNVERIFIED` (or `left_s < 60`) → wait for bide's pet,
   re-export until `token=MATCH`, then fire promptly (the loader refuses

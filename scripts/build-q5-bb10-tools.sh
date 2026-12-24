@@ -123,13 +123,16 @@ python3 -I "$ROOT/bb10/loader/static-checks.py" "$LDW/handoff-loader.objdump-bfd
 cp "$LDW/handoff-loader" /out/handoff-loader
 chmod 755 /out/handoff-loader
 
-echo "=== 4. Build tzwdt-state (OUT_PREFIX=/tmp/rainier-diag/) ==="
+echo "=== 4. Build tzwdt-state (OUT_PREFIX=/dev/shmem/rainier-) ==="
 TZW="$ROOT/bb10/tz-watchdog-state/tzwdt-state.c"
 TW="$WORK/tzwdt"
+# The state file goes to RAM (/dev/shmem), where BB10 has no fsync: ENOSYS is no error there.
+sed -i "s/if (fsync(fd) != 0 || close(fd) != 0)/if ((fsync(fd) != 0 \&\& errno != ENOSYS) || close(fd) != 0)/" "$TZW"
+grep -q "errno != ENOSYS) || close(fd)" "$TZW" || { echo "FAIL tzwdt-state: fsync line not found" >&2; exit 1; }
 mkdir -p "$TW"
 "$NDK/clang" -x c --target=armv7-none-linux-gnueabi -march=armv7-a -marm -mfloat-abi=softfp \
     -U__linux__ -U__linux -D__QNXNTO__ -D__ARM__ -D__LITTLEENDIAN__ -D_QNX_SOURCE -D_C99 \
-    -DOUT_PREFIX="\"/tmp/rainier-diag/\"" \
+    -DOUT_PREFIX="\"/dev/shmem/rainier-\"" \
     -std=gnu17 -O2 -Wall -fPIE -nostdlibinc -isystem "$QNX/usr/include" \
     -I "$PROFILE" -I "$(dirname "$TZW")" -c "$TZW" -o "$TW/tzwdt-state.o"
 "$ROOT/bb10/common/build-start.sh" "$NDK" "$TW"

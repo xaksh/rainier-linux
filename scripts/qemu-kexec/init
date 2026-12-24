@@ -1,0 +1,26 @@
+#!/bin/busybox sh
+# PID 1 of the kexec test: take CPU1 down and up, then start the next kernel.
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t devtmpfs devtmpfs /dev 2>/dev/null
+exec </dev/null >/dev/console 2>&1
+export PATH=/bin:/usr/bin PYTHONDONTWRITEBYTECODE=1
+bb() { /bin/busybox "$@"; }
+boot=$(bb sed 's/.*boot=\([0-9]*\).*/\1/' /proc/cmdline)
+online=$(bb cat /sys/devices/system/cpu/online)
+echo "TEST boot $boot: cpus online $online, $(bb head -n1 /proc/rainier_smp)"
+[ "$online" = 0-1 ] || { echo "TEST FAIL cpu1 is not online"; exec /bin/busybox sleep 9999; }
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	echo 0 > /sys/devices/system/cpu/cpu1/online || echo "TEST FAIL off $i"
+	echo 1 > /sys/devices/system/cpu/cpu1/online || echo "TEST FAIL on $i"
+done
+online=$(bb cat /sys/devices/system/cpu/online)
+echo "TEST boot $boot: after 10 off/on: online $online"
+[ "$online" = 0-1 ] || echo "TEST FAIL hotplug"
+if [ "$boot" -ge 4 ]; then echo "TEST DONE"; exec /bin/busybox sleep 9999; fi
+bb sleep 100 &
+python3 /usr/local/bin/q5-kexec /zImage-dtb --test --append "boot=$((boot + 1))"
+# q5-kexec stops every other program, this sleep too.
+while :; do read -r t _ </proc/uptime; [ "${t%.*}" -gt 60 ] && break; bb sleep 1; done
+echo "TEST FAIL no restart"
+exec /bin/busybox sleep 9999

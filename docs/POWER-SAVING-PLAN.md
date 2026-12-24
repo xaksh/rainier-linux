@@ -13,7 +13,7 @@ Before changing any code, DTS, kernel config, or running commands on the Q5:
 3. **NEVER** run `npa_dump_qnx_asic_AF` on the handset.
 4. **NEVER** run BlackBerry Passport (`MSM8974`) binaries, DTBs, or PMIC code on the Q5 (`MSM8960`).
 5. **NEVER** dump `/sys/kernel/debug/regmap/500000.ssbi:pmic/registers`.
-6. **ALWAYS** launch Linux boots with `--tzwdt-state /tmp/rainier-diag/tzwdt.state` after verifying `token=MATCH` (never boot without verified `Q20Z` TZ WDT).
+6. **ALWAYS** launch Linux boots with `--tzwdt-state /dev/shmem/rainier-tzwdt.state` after verifying `token=MATCH` (never boot without verified `Q20Z` TZ WDT).
 7. **NEVER** reboot the Q5 without the user's explicit go-ahead.
 
 ---

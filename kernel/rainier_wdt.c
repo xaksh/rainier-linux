@@ -48,9 +48,12 @@
 #include <linux/io.h>
 #include <linux/ioport.h>
 #include <linux/kernel.h>
+#include <linux/kexec.h>
+#include <linux/moduleparam.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/string.h>
+#include <linux/syscore_ops.h>
 
 /* APCS layout: what mainline qcom-wdt.c uses for "qcom,kpss-timer"
  * (the msm8960 node's second compatible) -- reg_offset_data_apcs_tmr.
@@ -76,6 +79,42 @@ static int __init rainier_wdt_setup(char *s)
 	return 1;
 }
 __setup("rainier.wdt=", rainier_wdt_setup);
+
+/*
+ * kexec: the AP watchdog guards the jump. It is armed after the devices are
+ * shut down and the next kernel's takeover (an early initcall) disarms it, so
+ * a jump that hangs ends in a reset to BB10 after kexec_bite_s and not in a
+ * dead phone. 55 s is the bite time BB10 itself uses.
+ */
+static unsigned int kexec_bite_s = 55;
+module_param(kexec_bite_s, uint, 0644);
+MODULE_PARM_DESC(kexec_bite_s, "AP watchdog bite time across a kexec, seconds, at most 55 (0: not armed)");
+
+static void __iomem *rainier_wdt_base;
+
+static void rainier_wdt_kexec_arm(void *unused)
+{
+	u32 ticks = min(kexec_bite_s, 55U) * 32768;
+
+	if (!kexec_in_progress || !ticks)
+		return;
+	writel_relaxed(0, rainier_wdt_base + RAINIER_WDT_EN);
+	writel_relaxed(1, rainier_wdt_base + RAINIER_WDT_RST);
+	writel_relaxed(ticks, rainier_wdt_base + RAINIER_WDT_BARK);
+	writel_relaxed(ticks, rainier_wdt_base + RAINIER_WDT_BITE);
+	writel_relaxed(1, rainier_wdt_base + RAINIER_WDT_EN);
+	wmb();
+	pr_info("rainier-wdt: kexec: AP watchdog armed, bite in %u s\n",
+		ticks / 32768);
+}
+
+static const struct syscore_ops rainier_wdt_syscore_ops = {
+	.shutdown = rainier_wdt_kexec_arm,
+};
+
+static struct syscore rainier_wdt_syscore = {
+	.ops = &rainier_wdt_syscore_ops,
+};
 
 static int __init rainier_wdt_takeover(void)
 {
@@ -137,7 +176,8 @@ static int __init rainier_wdt_takeover(void)
 		pr_info("rainier-wdt: AP watchdog disabled for bring-up\n");
 	}
 
-	iounmap(base);
+	rainier_wdt_base = base;	/* kept for the next kexec */
+	register_syscore(&rainier_wdt_syscore);
 	return 0;
 }
 early_initcall(rainier_wdt_takeover);

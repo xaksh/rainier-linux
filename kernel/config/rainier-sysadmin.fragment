@@ -245,3 +245,9 @@ CONFIG_RTAC=y
 # channel (M1.2c-5b); the SLIMbus channel machinery + the DSP satellite
 # protocol live in rainier_slim_ctrl (M1.2c-5d).
 CONFIG_RAINIER_CARD=y
+
+# Start a new kernel from the running one (rootfs-overlay/usr/local/bin/q5-kexec), without the
+# way through BB10. Needs CPU hotplug: CPU1 goes back into the handoff-loader's
+# park stub (kernel/rainier_smp.c) before the jump.
+CONFIG_KEXEC=y
+CONFIG_HOTPLUG_CPU=y

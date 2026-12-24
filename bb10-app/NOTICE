@@ -1,0 +1,18 @@
+Start Linux app
+
+The window and input code in main.c is derived from the boot chooser app of
+bb2droid (https://github.com/meowingwhitey/bb2droid, bb10/boot-chooser-app/main.c)
+and was changed for this project.
+
+  bb2droid
+  Copyright The bb2droid Authors
+
+main.c is under the Apache License 2.0, see LICENSE-Apache-2.0.txt. The other
+files in this folder are under the MIT License of this repository.
+A few lines of ui.c, ui.h, test/uitest.c and bar-descriptor.xml follow the same app.
+
+The build (scripts/build-bb10-app.sh) also takes these parts from a copy of bb2droid
+that is not in this repository: drawing code, font, start-up code, package builder
+(Apache-2.0) and the handoff tools. The font is rendered from the DejaVu fonts; their
+licence is packed into the app as FONT-LICENSE.txt. Whoever passes on a built package
+has to pass on these notices with it.

@@ -75,11 +75,13 @@
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/io.h>
+#include <linux/kexec.h>
 #include <linux/kthread.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/printk.h>
 #include <linux/ratelimit.h>
+#include <linux/reboot.h>
 #include <linux/sizes.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
@@ -738,6 +740,50 @@ static int rainier_apr_adopt(u32 cid, u32 type)
 	return 0;
 }
 
+/*
+ * kexec: the next kernel adopts the channel as this one did from BB10, so it
+ * must be left between two packets. Send nothing more, finish the packet that
+ * is being read, then stop.
+ */
+static int rainier_apr_reboot(struct notifier_block *nb, unsigned long code,
+			      void *cmd)
+{
+	unsigned long flags;
+	bool attached;
+	u32 left = 0;
+	int i;
+
+	if (!kexec_in_progress)
+		return NOTIFY_DONE;
+	for (i = 0; i < 50; i++) {
+		spin_lock_irqsave(&aprtal.rx_lock, flags);
+		attached = aprtal.attached && !aprtal.broken;
+		if (attached)
+			rainier_apr_rx();
+		left = aprtal.rx_left;
+		if (!left) {
+			spin_lock(&aprtal.tx_lock);
+			aprtal.attached = false;
+			spin_unlock(&aprtal.tx_lock);
+		}
+		spin_unlock_irqrestore(&aprtal.rx_lock, flags);
+		if (!left || !attached)
+			break;
+		msleep(10);
+	}
+	if (left)
+		pr_err("kexec: %u bytes of a packet never came; the next kernel may lose the DSP\n",
+		       left);
+	else
+		rainier_apr_log("left for the next kernel");
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block rainier_apr_reboot_nb = {
+	.notifier_call = rainier_apr_reboot,
+	.priority = -10,	/* after everyone who may still talk to the DSP */
+};
+
 /* ---- attaching ----------------------------------------------------------------- */
 
 /*
@@ -811,6 +857,7 @@ int __init rainier_apr_attach(void)
 		aprtal.broken = true;
 		goto out_unmap;
 	}
+	register_reboot_notifier(&rainier_apr_reboot_nb);
 	apr_set_q6_state(APR_SUBSYS_LOADED);
 	rainier_apr_log("adopted");
 	pr_info("adopted: %d stale packet(s) from the DSP dropped; APR may now talk to the DSP's CORE, AFE, ASM and ADM services\n",

@@ -85,6 +85,28 @@ static inline int q20z_parse(const u8 *raw, struct q20z_block *out)
 	return Q20Z_OK;
 }
 
+/* The inverse of q20z_parse(): what the handoff-loader writes. */
+static inline void q20z_build(u8 raw[Q20Z_BYTES], const struct q20z_block *in)
+{
+	u32 sum = 0, i;
+
+	for (i = 0; i < Q20Z_BYTES; i++)
+		raw[i] = 0;
+	q20z_put32(raw + Q20Z_O_MAGIC, Q20Z_MAGIC);
+	q20z_put32(raw + Q20Z_O_VERSION, Q20Z_VERSION);
+	q20z_put32(raw + Q20Z_O_COUNTER, in->counter);
+	q20z_put32(raw + Q20Z_O_BUF_PA, in->tzbuf_pa);
+	q20z_put32(raw + Q20Z_O_PERIOD_MS, in->period_ms);
+	q20z_put32(raw + Q20Z_O_LEFT_MS, in->left_ms);
+	q20z_put32(raw + Q20Z_O_PID, in->pid);
+	for (i = 0; i < Q20Z_H_BYTES; i++)
+		raw[Q20Z_O_H + i] = in->h[i];
+	for (i = 0; i < Q20Z_O_SUM; i += 4)
+		sum += q20z_get32(raw + i);
+	q20z_put32(raw + Q20Z_O_SUM, sum);
+	q20z_put32(raw + Q20Z_O_NSUM, ~sum);
+}
+
 #define Q20_TZ_TOKEN_BYTES	32
 #define Q20_TZ_TOKEN_IN_BYTES	(4 + Q20Z_H_BYTES)
 

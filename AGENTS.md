@@ -39,8 +39,8 @@ Every human or AI agent working in this repository **MUST** obey these rules wit
 
 ## 3. BB10 Handoff Rules & Gotchas
 
-- **CRITICAL (`pathtrust`):** On BB10, **ALWAYS** run `/proc/boot/pathtrust "!/tmp/rainier-diag/<binary>"` on newly uploaded binaries **BEFORE** executing them. Executing first causes QNX to cache `Operation not permitted` for that path until copied to a fresh filename.
-- **Fresh `tzwdt.state`:** Export via `tzwdt-state export /tmp/rainier-diag/tzwdt.state` and verify `token=MATCH` with `left_s > 60` before invoking `handoff-loader`.
+- **CRITICAL (`pathtrust`):** On BB10, **ALWAYS** run `/proc/boot/pathtrust "!<binary>"` on newly uploaded binaries **BEFORE** executing them. Executing first causes QNX to cache `Operation not permitted` for that path until copied to a fresh filename. Never work in `/tmp/<folder>` on BB10: it lands on the internal eMMC. Data goes to `/dev/shmem` (RAM); the tools run from the installed Start Linux app (`docs/BB10-APP.md`).
+- **Fresh `tzwdt.state`:** Export via `tzwdt-state export /dev/shmem/rainier-tzwdt.state` and verify `token=MATCH` with `left_s > 60` before invoking `handoff-loader`.
 - **Screen + microSD wake:** Ask the user to **tap the Power button on BB10** right before `handoff-loader` (VERIFIED: `msg::wakeupDevice` to `/pps/system/navigator/control` does NOT re-light the panel/LM3585 once BB10 has powered them off), and run a brief `dd if=/dev/emmc/sd0 of=/dev/null` read immediately before `handoff-loader` so display rails and SDCC3 rails are active at handoff.
 - **Post-mortem crash logs (`ramoops`):** After any freeze or panic, reboot back to BB10 and dump `0xbff57000` via `pmem-object read pa:bff57000:6000 ...` *before* launching another handoff.
 

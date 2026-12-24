@@ -15,9 +15,9 @@
 4. **NEVER** run BlackBerry Passport (`MSM8974`) binaries, DTBs, or PMIC code on the Q5 (`MSM8960`).
 5. **NEVER** dump `/sys/kernel/debug/regmap/500000.ssbi:pmic/registers`.
 6. **NEVER** read Krait L2 indirect register `0x000` via `krait_get_l2_indirect_reg(0x000)` — it faults while holding `krait_l2_lock` and deadlocks the kernel.
-7. **ALWAYS** launch Linux with `--tzwdt-state /tmp/rainier-diag/tzwdt.state` after verifying `token=MATCH`, and **NEVER** reboot the Q5 without the user's explicit go-ahead.
+7. **ALWAYS** launch Linux with `--tzwdt-state /dev/shmem/rainier-tzwdt.state` after verifying `token=MATCH`, and **NEVER** reboot the Q5 without the user's explicit go-ahead.
 8. **BB10 screen wake note:** `/pps/system/navigator/control` `msg::wakeupDevice` does NOT wake the physical panel/LM3585 once BB10 has powered them off. Always ask the user to **tap the Power button on BB10** right before firing `handoff-loader` so the LCD comes up lit in Linux.
-9. **BB10 `pathtrust` note:** Run `/proc/boot/pathtrust '!/tmp/rainier-diag/<bin>'` **before** executing a newly copied binary in `/tmp/rainier-diag/`. If you accidentally execute it first, QNX caches the untrusted vnode; fix by copying to a new filename (`cp bin bin2`) and running `pathtrust` on `bin2`.
+9. **BB10 `pathtrust` note:** Run `/proc/boot/pathtrust '!<bin>'` **before** executing a newly copied binary. If you accidentally execute it first, QNX caches the untrusted vnode; fix by copying to a new filename (`cp bin bin2`) and running `pathtrust` on `bin2`.
 
 ---
 

@@ -5,7 +5,9 @@
  */
 #include <linux/kernel.h>
 #include <linux/init.h>
+#include <linux/kexec.h>
 #include <linux/module.h>
+#include <linux/reboot.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/timer.h>
@@ -350,6 +352,63 @@ forget:
 }
 arch_initcall(q20_tz_block_init);
 
+static void q20_tz_pet_on_cpu0(void *unused)
+{
+	q20_tz_pet();
+}
+
+/*
+ * kexec: one last pet, then the block goes back into the park page as the
+ * handoff-loader wrote it, with the counter of now. The next kernel takes it
+ * from there and wipes the secret again. No pet can follow this one, so a
+ * restart that hangs is reset by TrustZone within one stock period (480 s).
+ * An ordinary reboot leaves no secret behind.
+ */
+static int q20_tz_reboot(struct notifier_block *nb, unsigned long code, void *cmd)
+{
+	u32 period = Q20_TZ_PERIOD_MAX_S * 1000, age;
+	struct q20z_block chk;
+	void __iomem *park;
+	u8 raw[Q20Z_BYTES];
+
+	if (!kexec_in_progress || q20_tz_state != Q20_TZ_PETTING)
+		return NOTIFY_DONE;
+	timer_shutdown_sync(&q20_tz_timer);
+	smp_call_function_single(0, q20_tz_pet_on_cpu0, NULL, true);
+
+	if (q20_tz_blk.period_ms && q20_tz_blk.period_ms < period)
+		period = q20_tz_blk.period_ms;
+	age = jiffies_to_msecs(jiffies - q20_tz_last_ok);
+	q20_tz_blk.counter = q20_tz_counter;
+	q20_tz_blk.period_ms = period;
+	q20_tz_blk.left_ms = age < period ? period - age : 0;
+
+	park = ioremap(q20_tz_park_pa, PAGE_SIZE);
+	if (!park) {
+		pr_emerg("rainier-tz: kexec: cannot map the park page; the next kernel cannot pet\n");
+		return NOTIFY_DONE;
+	}
+	q20z_build(raw, &q20_tz_blk);
+	memcpy_toio(park + Q20Z_OFFSET, raw, sizeof(raw));
+	mb();
+	memcpy_fromio(raw, park + Q20Z_OFFSET, sizeof(raw));
+	iounmap(park);
+	if (q20z_parse(raw, &chk) == Q20Z_OK && chk.counter == q20_tz_counter)
+		pr_info("rainier-tz: kexec: counter 0x%08x left to the next kernel, %u ms on the clock\n",
+			q20_tz_counter, q20_tz_blk.left_ms);
+	else
+		pr_emerg("rainier-tz: kexec: the Q20Z block did not read back\n");
+	q20_tz_wipe(raw, sizeof(raw));
+	q20_tz_wipe(&chk, sizeof(chk));
+	q20_tz_wipe(q20_tz_blk.h, sizeof(q20_tz_blk.h));
+	q20_tz_state = Q20_TZ_OFF;
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block q20_tz_reboot_nb = {
+	.notifier_call = q20_tz_reboot,
+};
+
 static const u8 q20_tz_abc[32] __initconst = {
 	0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
 	0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
@@ -402,6 +461,7 @@ static int __init q20_tz_start(void)
 	q20_tz_timer.expires = jiffies;
 	q20_tz_next = jiffies;
 	add_timer_on(&q20_tz_timer, 0);
+	register_reboot_notifier(&q20_tz_reboot_nb);
 	return 0;
 
 forget:

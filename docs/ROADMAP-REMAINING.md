@@ -92,7 +92,7 @@ real panel driver; (c) switch the desktop to KMS.
 | Bluetooth audio (A2DP) | BT works | PipeWire + BlueZ A2DP; userspace only |
 | Cellular modem (data, SMS, calls) | Not started | Modem is up from BB10 (not reset). bb2droid adopted SMD/QMUX channels on 3.4 (`q20_modem`). Mainline: `qcom_smd`/`rpmsg` + `qrtr`/QMI, `rmnet` over A2 BAM-DMUX (no mainline BAM-DMUX for 8960 data, INFERRED). Large, high value |
 | GPS/GNSS | Not started | Lives in the modem (QMI LOC). Comes after the modem |
-| Camera(s) | Not started | VFE/CSI on 8960 has no mainline driver (camss supports 8916/8996+). Very large |
+| Camera(s) | Photos work, front and rear | `camera` app (Rust, live preview) and `kernel/rainier_cam.c`, see `docs/CAMERA.md`. Flash and V4L2 open |
 | Charging control | Charges from BB10's state | PM8921-class charger (`pm8921-charger` not in mainline). Gauge works. Need safe charge start/stop like bb2droid `q20_charge` |
 | Notification RGB LED | Not started | PM8922 LPG (`leds-qcom-lpg` supports pm8921 LPG? check), DTS node |
 | NFC | Unknown | Identify chip (likely NXP PN544/PN547 on I2C), then `nfc` driver + DTS |

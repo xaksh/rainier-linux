@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Camera
+Comment=Take photos with the Q5
+Exec=/usr/local/bin/camera
+Categories=Graphics;Photography;

@@ -298,3 +298,78 @@ one can record at a time.
 - **VERIFIED (on-device, kernel #12):** the front end must wait for the DSP's EOS answer before the
   back end stops. Otherwise closing waits 5 s for an answer that never comes.
 - **VERIFIED (owner, kernel #12):** `play`, `rec` and `vol` typed on the Q5's own screen: "everything works".
+
+## Internet radio and the Wi-Fi gaps, 2026-12-25 (kernel #13)
+
+`radio` lists six stations, `radio jazz` plays one, `radio stop` ends it from any window; an http
+address of an MP3 stream works too (AAC does not). It is part of `q5-sound` and decodes with
+libmpg123, which libsndfile already brings. It fills 4 s before playing and reconnects by itself.
+Only one station plays at a time.
+
+- **VERIFIED (on-device):** Radio Paradise ran through the speaker driver over Wi-Fi for 1:37
+  without a gap, then stopped for roughly 45 s and came back by itself. UNKNOWN: how it sounded;
+  the owner heard it but was not asked again about quality.
+- **VERIFIED (on-device, muted):** `radio stop`, and a second station replacing the first.
+- With the screen off, `q5-pwrkeyd` turns Wi-Fi off after 5 minutes, which ends the music.
+- SomaFM answered 403 to the phone, so it is not in the list.
+
+**Wi-Fi gaps (OPEN).** wlan0 stays associated at about -34 dBm, but for 3 s to more than 20 s at a
+time (once about 45 s for the stream) no unicast frame arrives, not even ping or ARP replies from
+the router. This is not the SDIO halt: no kernel message, and the watchdog did not fire.
+
+- **VERIFIED:** during a gap the phone still queues frames (tx count rises), the odd broadcast
+  arrives and `brcmf_oob_intr` still counts, slowly. `tx failed` rose from 1 to 49 in the session.
+  The router dropped the phone once for "inactivity" (reason 4).
+- **VERIFIED:** gaps occur with power save on and off, and one continued with Bluetooth down
+  (`hciconfig hci0 down`).
+- **HYPOTHESIS:** the phone's frames do not reach the router during a gap (fits `tx failed` and
+  "inactivity").
+
+Follow-up for half an hour, over USB, nothing played aloud:
+
+- **VERIFIED:** the gaps come in spells. In 10 minutes: 19 gaps, 14 % of the time dark, longest
+  17 s. A few minutes later: no bad second in 9 minutes of counting, muted radio traffic included. Nothing
+  on the phone was changed for good in between.
+- **VERIFIED:** re-joining (SIGHUP to wpa_supplicant) does not help. The link came back 4.1 to
+  13.6 s after it, against 1.5 to 2.6 s when left alone (4 and 3 gaps); re-joining takes 4 s itself.
+- **VERIFIED:** transmit power makes no difference. 31 and 10 dBm in turns, 2 min each: 4.8 % and
+  4.7 % lost, in the same minutes.
+- In bad spells the receive rate falls from 72 to 6-20 Mbit/s and frames go unacknowledged, at an
+  unchanged -35 dBm. No other network seen is on the same channel (20 MHz).
+- The firmware answers read-only queries through nl80211 (vendor 0x001018, command 1). It reports a
+  noise level near -60 dBm even in good minutes; UNKNOWN whether that value is calibrated.
+- **HYPOTHESIS:** radio interference at 2.4 GHz near the phone (the USB cable and PC included).
+  Not proven; no bad spell has been caught with the counters running yet.
+- The board file says this phone has no 5 GHz radio, so moving to 5 GHz is not an option.
+- **VERIFIED:** the older SDIO halt also struck once, the first since this start (status
+  0x200, `RXHEADER FAILED: -70`). `wifi-watchdog` restored the network about 2 minutes later.
+  HYPOTHESIS: my test caused it: it read about 2 KiB of firmware counters every second, and two
+  copies ran at once around then. `scripts/q5-wifi-watch.py` now reads them once a minute and in
+  bad seconds only, one copy at a time.
+- After that reset two `wpa_supplicant` run: `sdio-reset` calls `wifi-up`, which starts a second one
+  while the first is still there. UNKNOWN whether that does harm.
+
+A bad spell caught by the watcher, 4 minutes or longer:
+
+- **VERIFIED (counts), INFERRED (names: version 7 has no public header here; the order fits the
+  known one and the numbers agree with each other):** per second, good against bad
+
+  | counter | good | bad |
+  |---|---|---|
+  | 85, router beacons heard | 9.8 | 9.8 |
+  | 0, frames the phone sends | 14.0 | 13.3 |
+  | 74 / 50, router asks to send / phone says go ahead | 0.4 / 0.4 | 194 / 194 |
+  | 71, data frames received from the router | 10.1 | 0.5 |
+  | 68 / 69, bad frame headers / false starts | 36 / 1014 | 200 / 5218 |
+
+  So beacons (slow, sturdy) and the phone's own frames get through, and the router's data does not.
+  This replaces the HYPOTHESIS above that the phone's frames do not reach the router.
+- **VERIFIED:** a full reset of the Wi-Fi chip with a firmware reload (`sdio-reset`, 3 minutes in) did not
+  end the spell. INFERRED: the cause is outside the chip's state: surroundings, position or router.
+- The spell began 4 s after the power key turned the screen off. The earlier spells had
+  the screen on. HYPOTHESIS: handling the phone matters, or where it lies.
+- Power save on/off again made no clear difference. The firmware refused 802.11b only (gmode 0) but
+  accepted 802.11n off (`nmode` 0); that was not measured, since re-joining lost the address.
+- INFERRED: DHCP answers are lost in the same way, which may be the old slow-address problem.
+- Next, with the phone in hand: 2 to 3 m away from router and PC; unplugged; another router channel;
+  another 2.4 GHz device in the same spot; 802.11n off in a bad spell.

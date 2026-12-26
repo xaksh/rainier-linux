@@ -43,4 +43,5 @@
 - [x] **Persist Kernel Patches (2026-12-24):** every change to mainline files is in `kernel/patches/series-7.3.8/`; `prepare-kernel-tree.sh` makes the tree from the pinned tarball and the repository alone
 - [ ] **DRM/KMS & GPU (Stretch / Phosh):** Investigate MSM MDP4 DRM + Adreno 225 (`freedreno`) if Wayland/Phosh is desired later
 
+- [ ] **Wi-Fi gaps (2026-12-25, OPEN):** associated, but nothing arrives for 3 s to over 20 s at a time; not the SDIO halt, power save, Bluetooth or transmit power; re-joining does not help; comes in spells. Findings and next tries: end of [`docs/AUDIO-ROADMAP.md`](AUDIO-ROADMAP.md)
 - [ ] **Boot #35 follow-ups:** (a) USB auto-off: `ci_hdrc_msm` unbind/rebind leaves the UDC unable to start any gadget (-2); try gadget detach + PHY LPM instead of a driver unbind; (b) L2 scaling measured ≈0 mW at idle, so drop it as a lever; (c) Wi-Fi SDIO halts under sustained bulk traffic at 48, 24 and 16 MHz (OPEN; try sdio_wq_highpri, glom off, Boot #32 kernel A/B, SDCC4 DMA); (d) next levers: retention-safe clocksource, s2idle pocket sleep, display refresh.

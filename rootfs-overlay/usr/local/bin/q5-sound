@@ -1,24 +1,42 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Sound on the Q5: play, record, volume.
+"""Sound on the Q5: play, record, internet radio, volume.
 
   play              play the last recording
   play tune         play a file (wav, mp3, flac, ogg), also from ~/Music
   rec               record until Ctrl+C (Right aA + c)
   rec 5             record 5 seconds
+  radio             list the radio stations
+  radio jazz        listen to one; an http address of an MP3 stream works too
+  radio stop        stop it, from any window
   vol               show the volume
   vol 60            set the volume, 0 to 100
 """
 import ctypes
 import glob
 import os
+import queue
+import signal
 import sys
+import threading
 import time
+import urllib.error
+import urllib.request
 import wave
 
 LAST = "/root/rec.wav"
 MUSIC = "/root/Music"
 RATE = 48000
+RADIO_PID = "/run/q5-radio.pid"
+STATIONS = {
+    "paradise": ("Radio Paradise, a mix of everything",
+                 "http://stream.radioparadise.com/mp3-128"),
+    "fip": ("FIP, a mix from Paris", "http://icecast.radiofrance.fr/fip-midfi.mp3"),
+    "fipjazz": ("FIP Jazz", "http://icecast.radiofrance.fr/fipjazz-midfi.mp3"),
+    "jazz": ("Radio Swiss Jazz", "http://stream.srg-ssr.ch/m/rsj/mp3_128"),
+    "classic": ("Radio Swiss Classic", "http://stream.srg-ssr.ch/m/rsc_de/mp3_128"),
+    "pop": ("Radio Swiss Pop", "http://stream.srg-ssr.ch/m/rsp/mp3_128"),
+}
 PLAYBACK, CAPTURE = 0, 1
 S16_LE, INTERLEAVED = 2, 3
 IFACE_MIXER = 2
@@ -114,13 +132,25 @@ def vol(args):
 
 def open_pcm(stream, channels, rate):
     pcm = ctypes.c_void_p()
-    rc = alsa.snd_pcm_open(ctypes.byref(pcm), b"default", stream, 0)
+    device = os.environ.get("Q5_SOUND_DEVICE", "default").encode()
+    rc = alsa.snd_pcm_open(ctypes.byref(pcm), device, stream, 0)
     if rc == -16:
         sys.exit("another program is using the sound")
     check(rc, "sound")
     check(alsa.snd_pcm_set_params(pcm, S16_LE, INTERLEAVED, channels, rate, 1,
                                   200000), "sound format")
     return pcm
+
+
+def write_pcm(pcm, data, frames, channels):
+    at = 0
+    while at < frames:
+        rc = alsa.snd_pcm_writei(pcm, ctypes.byref(data, at * 2 * channels),
+                                 ctypes.c_ulong(frames - at))
+        if rc < 0:
+            check(alsa.snd_pcm_recover(pcm, int(rc), 1), "playing")
+            continue
+        at += rc
 
 
 class SfInfo(ctypes.Structure):
@@ -167,15 +197,7 @@ def play(args):
             n = sf.sf_readf_short(snd, buf, 4096)
             if n <= 0:
                 break
-            at = 0
-            while at < n:
-                rc = alsa.snd_pcm_writei(
-                    pcm, ctypes.byref(buf, at * 2 * info.channels),
-                    ctypes.c_ulong(n - at))
-                if rc < 0:
-                    check(alsa.snd_pcm_recover(pcm, int(rc), 1), "playing")
-                    continue
-                at += rc
+            write_pcm(pcm, buf, n, info.channels)
             done += n
             if done // info.samplerate != shown:
                 shown = done // info.samplerate
@@ -188,6 +210,205 @@ def play(args):
     print()
     alsa.snd_pcm_close(pcm)
     sf.sf_close(snd)
+
+
+class Stream(threading.Thread):
+    """Reads an MP3 stream into a queue and reconnects when Wi-Fi drops."""
+
+    def __init__(self, url):
+        super().__init__(daemon=True)
+        self.url = url
+        self.chunks = queue.Queue(256)      # 1 MiB, about a minute at 128 kbit/s
+        self.bytes_per_s = 16000
+        self.title = ""
+        self.problem = ""                   # why there is no connection now
+        self.fatal = ""                     # why there never will be one
+        self.drops = 0
+
+    def run(self):
+        wait = 1
+        while not self.fatal:
+            began = time.monotonic()
+            try:
+                self.receive()
+                self.problem = "the station closed the connection"
+            except urllib.error.HTTPError as e:
+                self.problem = "the station answered: %s %s" % (e.code, e.reason)
+                if 400 <= e.code < 500:
+                    self.fatal = self.problem
+            except Exception as e:          # DNS, timeout, reset, short read
+                self.problem = str(getattr(e, "reason", e)) or type(e).__name__
+            self.drops += 1
+            wait = 1 if time.monotonic() - began > 30 else min(wait * 2, 4)
+            time.sleep(wait)
+
+    def receive(self):
+        request = urllib.request.Request(
+            self.url, headers={"Icy-MetaData": "1", "User-Agent": "q5-radio"})
+        with urllib.request.urlopen(request, timeout=10) as r:
+            kind = r.headers.get_content_type()
+            if kind not in ("audio/mpeg", "audio/mp3",
+                            "application/octet-stream"):
+                self.fatal = "not an MP3 stream (%s)" % kind
+                return
+            try:
+                kbit = int(r.headers.get("icy-br", "128").split(",")[0])
+                self.bytes_per_s = max(32, min(320, kbit)) * 125
+                every = int(r.headers.get("icy-metaint", "0"))
+            except ValueError:
+                every = 0
+            self.problem = ""
+            left = every
+            while True:
+                data = r.read(min(4096, left) if every else 4096)
+                if not data:
+                    return
+                self.chunks.put(data)
+                if every:
+                    left -= len(data)
+                    if not left:
+                        self.read_title(r)
+                        left = every
+
+    def read_title(self, r):
+        size = r.read(1)
+        if not size or not size[0]:
+            return
+        text = r.read(size[0] * 16).rstrip(b"\0").decode("utf-8", "replace")
+        if "StreamTitle='" in text:
+            title = text.split("StreamTitle='", 1)[1].split("';", 1)[0]
+            self.title = "".join(c for c in title if c.isprintable())
+
+
+def stop_radio():
+    """Stop the radio that is playing, if any."""
+    try:
+        with open(RADIO_PID) as f:
+            pid = int(f.read())
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            words = [os.path.basename(w) for w in f.read().split(b"\0")]
+        if b"radio" not in words:           # the number now belongs to another
+            return False
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(50):
+            time.sleep(0.1)
+            os.kill(pid, 0)
+        os.kill(pid, signal.SIGKILL)
+        time.sleep(0.2)
+    except ProcessLookupError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def radio(args):
+    if args == ["stop"]:
+        print("radio stopped" if stop_radio() else "the radio is not playing")
+        return
+    if not args:
+        for name, (about, _) in STATIONS.items():
+            print("  radio %-9s %s" % (name, about))
+        print("  radio stop      stop it")
+        return
+    name = args[0]
+    if name.lower() in STATIONS:
+        about, url = STATIONS[name.lower()]
+    elif name.startswith(("http://", "https://")):
+        about = url = name
+    else:
+        sys.exit("no station called %s: type radio for the list" % name)
+
+    mpg = ctypes.CDLL("libmpg123.so.0")
+    mpg.mpg123_new.restype = ctypes.c_void_p
+    mpg.mpg123_new.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+    mpg.mpg123_param.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long,
+                                 ctypes.c_double]
+    mpg.mpg123_open_feed.argtypes = [ctypes.c_void_p]
+    mpg.mpg123_decode.argtypes = [ctypes.c_void_p, ctypes.c_char_p,
+                                  ctypes.c_size_t, ctypes.c_void_p,
+                                  ctypes.c_size_t, ctypes.c_void_p]
+    mpg.mpg123_getformat.argtypes = [ctypes.c_void_p] * 4
+    NEW_FORMAT, NEED_MORE = -11, -10
+    mpg.mpg123_init()
+    mh = mpg.mpg123_new(None, None)
+    if not mh:
+        sys.exit("cannot start the MP3 decoder")
+    mpg.mpg123_param(mh, 2, 0x20, 0)        # add flags: quiet
+    mpg.mpg123_param(mh, 14, -1, 0)         # find the music again after a gap
+    if mpg.mpg123_open_feed(mh):
+        sys.exit("cannot start the MP3 decoder")
+
+    stop_radio()                            # one station at a time
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    with open(RADIO_PID, "w") as f:
+        f.write(str(os.getpid()))
+    stream = Stream(url)
+    stream.start()
+    print("%s, Ctrl+C stops" % about)
+    out = (ctypes.c_int16 * 16384)()
+    done = ctypes.c_size_t()
+    pcm, rate, channels = None, 0, 0
+    played, pauses, shown, title = 0.0, 0, None, ""
+    try:
+        while True:
+            # Fill up first: Wi-Fi loses packets now and then.
+            while stream.chunks.qsize() * 4096 < 4 * stream.bytes_per_s:
+                if stream.fatal:
+                    sys.exit("\n" + stream.fatal)
+                print("\r\033[K%s" % ("no connection, trying again: "
+                                      + stream.problem if stream.problem
+                                      else "loading"), end="", flush=True)
+                time.sleep(0.5)
+            while True:
+                try:
+                    data = stream.chunks.get_nowait()
+                except queue.Empty:
+                    break
+                size = len(data)
+                while True:
+                    rc = mpg.mpg123_decode(mh, data, size, out,
+                                           ctypes.sizeof(out),
+                                           ctypes.byref(done))
+                    data, size = None, 0
+                    if rc == NEW_FORMAT:
+                        r, c, e = ctypes.c_long(), ctypes.c_int(), ctypes.c_int()
+                        mpg.mpg123_getformat(mh, ctypes.byref(r),
+                                             ctypes.byref(c), ctypes.byref(e))
+                        if pcm and (r.value, c.value) != (rate, channels):
+                            alsa.snd_pcm_drain(pcm)
+                            alsa.snd_pcm_close(pcm)
+                            pcm = None
+                        rate, channels = r.value, c.value
+                    if done.value:
+                        if not pcm:
+                            pcm = open_pcm(PLAYBACK, channels, rate)
+                        frames = done.value // (2 * channels)
+                        write_pcm(pcm, out, frames, channels)
+                        played += frames / rate
+                    if rc == NEED_MORE:
+                        break
+                    if rc not in (0, NEW_FORMAT):
+                        break               # damaged piece: go on with the next
+                if stream.title != title:
+                    title = stream.title
+                    print("\r\033[K%s" % title)
+                if int(played) != shown:
+                    shown = int(played)
+                    print("\r\033[K%s " % clock(played), end="", flush=True)
+            pauses += 1
+            if pcm:                         # ran dry: let go of the speaker
+                alsa.snd_pcm_drain(pcm)
+                alsa.snd_pcm_close(pcm)
+                pcm = None
+    except KeyboardInterrupt:
+        if pcm:
+            alsa.snd_pcm_drop(pcm)
+    finally:
+        if pcm:
+            alsa.snd_pcm_close(pcm)
+    print("\nplayed %s, %d pauses, %d reconnections" %
+          (clock(played), pauses, stream.drops))
 
 
 def rec(args):
@@ -244,6 +465,8 @@ def main():
         play(args)
     elif name == "rec":
         rec(args)
+    elif name == "radio":
+        radio(args)
     elif name == "vol":
         vol(args)
     else:

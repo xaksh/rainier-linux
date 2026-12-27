@@ -57,7 +57,7 @@
 			clock-names = "cpu";
 			cpu-supply = <&saw0_vreg>;
 			operating-points-v2 = <&cpu_opp_table>;
-			cpu-idle-states = <&CPU_RET>;
+			cpu-idle-states = <&CPU_RET &CPU_SPC>;
 		};
 		cpu@1 {
 			enable-method = "qcom,rainier-park-smp";
@@ -65,7 +65,7 @@
 			clock-names = "cpu";
 			cpu-supply = <&saw1_vreg>;
 			operating-points-v2 = <&cpu_opp_table>;
-			cpu-idle-states = <&CPU_RET>;
+			cpu-idle-states = <&CPU_RET &CPU_SPC>;
 		};
 
 		/*
@@ -90,6 +90,19 @@
 				 * SAW2 retention before it can be enabled.
 				 */
 			};
+
+			/*
+			 * Core off through TrustZone (patch 10, rainier_pc.c). Used in
+			 * suspend; in the ordinary idle loop only with
+			 * cpuidle_qcom_spm.spc_idle=1. Latencies as in qcom-apq8064.dtsi.
+			 */
+			CPU_SPC: spc {
+				compatible = "qcom,idle-state-spc";
+				idle-state-name = "collapse";
+				entry-latency-us = <400>;
+				exit-latency-us = <900>;
+				min-residency-us = <3000>;
+			};
 		};
 	};
 
@@ -111,6 +124,7 @@
 
 		opp-384000000 {
 			opp-hz = /bits/ 64 <384000000>;
+			opp-suspend;	/* rainier_sleep.c: the HFPLLs must not clock the cores or the L2 */
 			opp-microvolt = <900000>;	/* Phase 4b: was 950000 (CAF 8960 PVS-nominal) */
 		};
 		opp-486000000 {

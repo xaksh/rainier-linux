@@ -184,6 +184,7 @@
 #include <asm/ptrace.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
+#include <linux/i2c.h>
 
 #include "rainier_fb_panel.h"
 
@@ -499,6 +500,10 @@ static int q20_fb_panel_sleep;
 module_param_named(panel_sleep, q20_fb_panel_sleep, int, 0644);
 MODULE_PARM_DESC(panel_sleep, "video mode, on fb blank: 1 send the panel Display Off + Sleep In, and Sleep Out + Display On on unblank; 0 nothing (default)");
 
+static int q5_fb_panel_off;
+module_param_named(panel_off, q5_fb_panel_off, int, 0644);
+MODULE_PARM_DESC(panel_off, "video mode, on fb blank: 1 switch the JDI panel and its supply off, program it from reset on unblank (instead of pocket_stop and panel_sleep); 0 no (default)");
+
 static int q20_fb_blank_max_ms;
 module_param_named(blank_max_ms, q20_fb_blank_max_ms, int, 0644);
 MODULE_PARM_DESC(blank_max_ms, "test safety net: unblank by itself this long after a blank; 0: never (default)");
@@ -538,6 +543,11 @@ static struct q20_fb_dev {
 	u32 tg_saved;		/* MDP DSI video timing generator enable */
 	u32 dsi_saved[Q20_DSI_SAVE_N];	/* DSI1 0x000..0x51c as found at blank */
 	struct delayed_work unblank_work;
+	/* panel_off (blank_level 3) */
+	struct i2c_adapter *bl_i2c;	/* the LM3585's bus */
+	int bl_saved[3];		/* its registers 2, 3 and 8 */
+	u32 ctrl_saved, dma_ctrl_saved;
+	bool panel_jdi, panel_unfit;
 	unsigned int n_blank, n_unblank, n_pll_fail;
 	bool mdp_irq_on, dsi_irq_on, irq_storm;
 	bool frame_pending;	/* a kick is waiting for the DSI host's "MDP done" */
@@ -2477,6 +2487,8 @@ static int q20_fb_step_fb(void)
 		return -ENOMEM;
 	info->fbops = &q20_fb_ops;
 	info->flags = 0;
+	/* no VT switch around suspend: it unblanks a dark panel */
+	info->skip_vt_switch = true;
 	info->pseudo_palette = q->palette;
 	info->screen_base = q->fb.virt;
 	info->screen_size = Q20_FB_BYTES;
@@ -2594,6 +2606,8 @@ static int q20_fb_step_video(void)
 		return -ENOMEM;
 	info->fbops = &q20_fb_ops;
 	info->flags = 0;
+	/* no VT switch around suspend: it unblanks a dark panel */
+	info->skip_vt_switch = true;
 	info->pseudo_palette = q->palette;
 	info->screen_base = q->fb.virt;
 	info->screen_size = Q20_FB_BYTES;
@@ -2782,18 +2796,285 @@ static int q20_fb_dsi_up(struct q20_fb_dev *q)
 	return 0;
 }
 
+/*
+ * panel_off: the whole panel off while blank, as BB10's displayHAL-rainier.so
+ * does it: Display Off, Sleep In, video off, the +/-5 V supply (LM3585) off,
+ * deep standby, reset low.  Unblank powers it up and programs it from reset.
+ * Commands go out in low power with the video engine off.  The DSI PLL and PHY
+ * stay up: q20_fb_dsi_down() + _up() leaves a link on which the panel no longer
+ * hears high-speed packets.  Checked from userspace first
+ * (tools/hardware-probe/panel/q5-panel.py, picture confirmed by eye).
+ *
+ * Only for the JDI panel of the Q5.  BB10 tells the makes apart by register A1h,
+ * which reads as zeros from here (and holds the serial number), so this looks at
+ * B6h instead: x2 E3 on the JDI panel; BB10 writes 32 65 to the AUO one.
+ */
+#define Q5_LM3585_ADDR		0x31
+#define Q5_LM3585_EN		0x01	/* b0..b3 supply, b4 panel dims the light, b5 light */
+#define Q5_LM3585_EN_ON		0x2f
+#define Q5_LM3585_CABC		0x10
+#define Q5_LM3585_MV5000	6	/* 4400 mV + 100 mV per step */
+
+static int q5_bl_rd(struct q20_fb_dev *q, u8 reg)
+{
+	union i2c_smbus_data d;
+	int rc = i2c_smbus_xfer(q->bl_i2c, Q5_LM3585_ADDR, 0, I2C_SMBUS_READ,
+				reg, I2C_SMBUS_BYTE_DATA, &d);
+
+	return rc < 0 ? rc : d.byte;
+}
+
+static int q5_bl_wr(struct q20_fb_dev *q, u8 reg, u8 val)
+{
+	union i2c_smbus_data d = { .byte = val };
+	int rc, n;
+
+	for (n = 0; n < 3; n++) {
+		rc = i2c_smbus_xfer(q->bl_i2c, Q5_LM3585_ADDR, 0, I2C_SMBUS_WRITE,
+				    reg, I2C_SMBUS_BYTE_DATA, &d);
+		if (rc >= 0)
+			return 0;
+	}
+	pr_err("panel: LM3585 write 0x%02x: %d\n", reg, rc);
+	return rc;
+}
+
+static struct i2c_adapter *q5_bl_adapter(void)
+{
+	struct i2c_adapter *a;
+	int n;
+
+	for (n = 0; n < 16; n++) {
+		a = i2c_get_adapter(n);
+		if (!a)
+			continue;
+		if (a->dev.parent && !strncmp(dev_name(a->dev.parent), "16180000.", 9))
+			return a;
+		i2c_put_adapter(a);
+	}
+	return NULL;
+}
+
+/* One packet from the command buffer; 0 once the DMA is done. */
+static int q5_panel_dma(struct q20_fb_dev *q, unsigned int len)
+{
+	int t;
+
+	wmb();
+	dsi_w((dsi_r(DSI_INT_CTRL) & DSI_INT_MASKS) | DSI_INT_DMA_DONE, DSI_INT_CTRL);
+	dsi_w(q->cmd.phys, DSI_DMA_CMD_OFFSET);
+	dsi_w(len, DSI_DMA_CMD_LENGTH);
+	dsi_w(1, DSI_CMD_DMA_TRIGGER);
+	for (t = 0; t < 200; t++) {
+		if (dsi_r(DSI_INT_CTRL) & DSI_INT_DMA_DONE)
+			return 0;
+		usleep_range(200, 300);
+	}
+	q->n_vdcs_fail++;
+	return -ETIMEDOUT;
+}
+
+static int q5_panel_dcs(struct q20_fb_dev *q, u8 dcs)
+{
+	u32 hdr = DSI_HDR_LAST | DSI_HDR_DTYPE(DT_DCS_WRITE) | DSI_HDR_DATA1(dcs);
+
+	memcpy(q->cmd.virt, &hdr, 4);
+	return q5_panel_dma(q, 4);
+}
+
+static int q5_panel_gen(struct q20_fb_dev *q, const u8 *data, unsigned int n)
+{
+	u32 hdr = DSI_HDR_LAST | DSI_HDR_LONG | DSI_HDR_DTYPE(DT_GEN_LWRITE) | DSI_HDR_WC(n);
+	unsigned int len = ALIGN(4 + n, 4);
+
+	memset(q->cmd.virt, 0xff, len);
+	memcpy(q->cmd.virt, &hdr, 4);
+	memcpy(q->cmd.virt + 4, data, n);
+	return q5_panel_dma(q, len);
+}
+#define q5_panel_seq(q, ...) ({ static const u8 d_[] = { __VA_ARGS__ }; \
+				q5_panel_gen(q, d_, sizeof(d_)); })
+
+static void q5_panel_video_off(struct q20_fb_dev *q)
+{
+	mdp_w(0, MDP_DSI_VIDEO_EN);
+	msleep(50);
+	dsi_w(q->ctrl_saved & ~BIT(1), DSI_CTRL);	/* command mode only */
+	dsi_w(q->dma_ctrl_saved | BIT(26), DSI_CMD_DMA_CTRL);
+	usleep_range(5000, 6000);
+}
+
+static void q5_panel_video_on(struct q20_fb_dev *q)
+{
+	dsi_w(1, DSI_SOFT_RESET);
+	dsi_w(0, DSI_SOFT_RESET);
+	dsi_w(q->dma_ctrl_saved, DSI_CMD_DMA_CTRL);
+	dsi_w(q->ctrl_saved, DSI_CTRL);
+	usleep_range(5000, 6000);
+	mdp_w(q->tg_saved, MDP_DSI_VIDEO_EN);
+}
+
+static bool q5_panel_is_jdi(struct q20_fb_dev *q)
+{
+	u32 hdr[2] = {
+		DSI_HDR_LAST | DSI_HDR_DTYPE(DT_MAX_PKTSIZE) | DSI_HDR_DATA1(2),
+		DSI_HDR_LAST | DSI_HDR_BTA | DSI_HDR_DTYPE(DT_GEN_READ1) | DSI_HDR_DATA1(0xb6),
+	};
+	u32 v = 0;
+	int n;
+
+	for (n = 0; n < 3; n++) {
+		q5_panel_seq(q, 0xb0, 0x00);
+		memcpy(q->cmd.virt, &hdr[0], 4);
+		q5_panel_dma(q, 4);
+		memcpy(q->cmd.virt, &hdr[1], 4);
+		q5_panel_dma(q, 4);
+		usleep_range(5000, 6000);
+		v = dsi_r(DSI_RDBK_DATA0);
+		dsi_w(1, DSI_SOFT_RESET);
+		dsi_w(0, DSI_SOFT_RESET);
+		if (v >> 24 == 0x12)		/* generic short read, 2 bytes */
+			return ((v >> 8) & 0xff) == 0xe3;
+	}
+	return false;
+}
+
+/* 0: the panel is off.  Negative: nothing changed, the picture runs. */
+static int q5_panel_power_off(struct q20_fb_dev *q)
+{
+	void __iomem *rst = q->tlmm + TLMM_IN_OUT(Q20_GPIO_LCD_RESET);
+	int en;
+
+	if (q->panel_unfit)
+		return -ENODEV;
+	if (!q->bl_i2c)
+		q->bl_i2c = q5_bl_adapter();
+	if (!q->bl_i2c)
+		return -EPROBE_DEFER;
+	en = q5_bl_rd(q, Q5_LM3585_EN);
+	if (en < 0 || (en & ~Q5_LM3585_CABC) != Q5_LM3585_EN_ON ||
+	    readl_relaxed(q->tlmm + TLMM_CFG(Q20_GPIO_LCD_RESET)) != 0x2c0 ||
+	    !(readl_relaxed(rst) & BIT(1)) || !mdp_r(MDP_DSI_VIDEO_EN)) {
+		pr_warn("panel: not in the expected state (LM3585 0x%x): left on\n", en);
+		return -EIO;
+	}
+	q->bl_saved[0] = q5_bl_rd(q, 0x02);
+	q->bl_saved[1] = q5_bl_rd(q, 0x03);
+	q->bl_saved[2] = q5_bl_rd(q, 0x08);
+	if (q->bl_saved[0] < 0 || q->bl_saved[1] < 0 || q->bl_saved[2] < 0)
+		return -EIO;
+	q->tg_saved = mdp_r(MDP_DSI_VIDEO_EN);
+	q->ctrl_saved = dsi_r(DSI_CTRL);
+	q->dma_ctrl_saved = dsi_r(DSI_CMD_DMA_CTRL);
+
+	q5_panel_video_off(q);
+	if (!q->panel_jdi) {
+		q->panel_jdi = q5_panel_is_jdi(q);
+		if (!q->panel_jdi) {
+			q->panel_unfit = true;
+			q5_panel_seq(q, 0xb0, 0x03);
+			q5_panel_video_on(q);
+			pr_warn("panel: not identified as the JDI panel: panel_off not used\n");
+			return -ENODEV;
+		}
+	}
+	q5_panel_dcs(q, 0x28);
+	msleep(80);
+	q5_panel_dcs(q, 0x10);
+	msleep(80);
+	/* light, charge pump, negative, bias, positive supply */
+	en &= ~(0x20 | Q5_LM3585_CABC);
+	q5_bl_wr(q, Q5_LM3585_EN, en);
+	usleep_range(1000, 1500);
+	q5_bl_wr(q, Q5_LM3585_EN, en &= ~0x04);
+	usleep_range(1000, 1500);
+	q5_bl_wr(q, Q5_LM3585_EN, en &= ~0x02);
+	msleep(100);
+	q5_bl_wr(q, Q5_LM3585_EN, en &= ~0x08);
+	usleep_range(1000, 1500);
+	q5_bl_wr(q, Q5_LM3585_EN, 0);
+	msleep(100);
+	q5_panel_seq(q, 0xb0, 0x00);
+	q5_panel_seq(q, 0xb1, 0x01);		/* deep standby */
+	writel_relaxed(0, rst);
+	mb();
+	return 0;
+}
+
+static int q5_panel_power_on(struct q20_fb_dev *q)
+{
+	void __iomem *rst = q->tlmm + TLMM_IN_OUT(Q20_GPIO_LCD_RESET);
+	unsigned int fail = q->n_vdcs_fail;
+	int rc = 0;
+
+	writel_relaxed(0, rst);
+	mb();
+	usleep_range(4000, 5000);
+	writel_relaxed(BIT(1), rst);
+	mb();
+
+	/* supply up at 4.4 V, the light off, then 5.0 V */
+	rc |= q5_bl_wr(q, 0x02, 0);
+	rc |= q5_bl_wr(q, 0x03, 0);
+	rc |= q5_bl_wr(q, 0x0a, 0);
+	rc |= q5_bl_wr(q, 0x08, 0x0a);
+	rc |= q5_bl_wr(q, Q5_LM3585_EN, 0x01);
+	msleep(9);
+	rc |= q5_bl_wr(q, Q5_LM3585_EN, 0x09);
+	msleep(100);
+	rc |= q5_bl_wr(q, Q5_LM3585_EN, 0x0b);
+	usleep_range(1000, 1500);
+	rc |= q5_bl_wr(q, Q5_LM3585_EN, 0x0f);
+	usleep_range(5000, 6000);
+	rc |= q5_bl_wr(q, 0x0a, Q5_LM3585_MV5000);
+	msleep(10);
+
+	/* cascade_panel_program() of displayHAL-rainier.so, JDI */
+	q5_panel_seq(q, 0xb0, 0x00);
+	q5_panel_seq(q, 0xe4, 0x00, 0x00, 0x00, 0x00, 0x08);
+	q5_panel_seq(q, 0xd0, 0x45, 0x45, 0x71);
+	usleep_range(1000, 1500);
+	q5_panel_dcs(q, 0x11);
+	msleep(25);
+	q5_panel_seq(q, 0xd0, 0x52, 0x4a);
+	q5_panel_seq(q, 0xb9, 0x02, 0x00, 0x76, 0x00, 0xba, 0xbb, 0xbf, 0xcc, 0xe3, 0x46, 0x81, 0x31);
+	q5_panel_seq(q, 0xbd, 0xff, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0xfe, 0x80, 0x20, 0x00, 0x00);
+	q5_panel_seq(q, 0xbe, 0xff, 0x0f, 0x00, 0x18, 0x04, 0x04, 0x00, 0x5d);
+	q5_panel_seq(q, 0xb0, 0x03);
+	msleep(20);
+	q5_panel_dcs(q, 0x29);
+	q5_panel_video_on(q);
+	msleep(50);
+
+	/*
+	 * The light, without Q5_LM3585_CABC: BB10 lets the panel dim it, but
+	 * after a reset the panel's own brightness is 0 and nothing is lit.
+	 */
+	rc |= q5_bl_wr(q, 0x02, q->bl_saved[0]);
+	rc |= q5_bl_wr(q, 0x03, q->bl_saved[1]);
+	rc |= q5_bl_wr(q, 0x08, q->bl_saved[2]);
+	rc |= q5_bl_wr(q, Q5_LM3585_EN, Q5_LM3585_EN_ON);
+	return rc || q->n_vdcs_fail != fail ? -EIO : 0;
+}
+
 static void q20_fb_do_unblank(struct q20_fb_dev *q)
 {
 	int rc = 0;
 
 	if (!q->blank_level && !q->panel_asleep)
 		return;
-	if (q->blank_level >= 2) {
+	if (q->blank_level == 3) {
+		rc = q5_panel_power_on(q);
+		if (rc) {	/* once more from the reset */
+			q5_panel_video_off(q);
+			rc = q5_panel_power_on(q);
+		}
+	} else if (q->blank_level == 2) {
 		rc = q20_fb_dsi_up(q);
 		if (rc)		/* one more try from the top */
 			rc = q20_fb_dsi_up(q);
 	}
-	if (q->blank_level)
+	if (q->blank_level && q->blank_level != 3)
 		mdp_w(q->tg_saved, MDP_DSI_VIDEO_EN);
 	if (q->panel_asleep) {
 		msleep(20);	/* a few frames of video before Sleep Out */
@@ -2833,9 +3114,14 @@ static int q20_fb_blank(int blank, struct fb_info *info)
 		return 0;
 	}
 	mutex_lock(&q->lock);
-	if (q->blank_level || q->panel_asleep || (!level && !q20_fb_panel_sleep)) {
+	if (q->blank_level || q->panel_asleep ||
+	    (!level && !q20_fb_panel_sleep && !q5_fb_panel_off)) {
 		mutex_unlock(&q->lock);
 		return 0;
+	}
+	if (q5_fb_panel_off && !q5_panel_power_off(q)) {
+		level = 3;
+		goto done;
 	}
 	if (q20_fb_panel_sleep)
 		q20_fb_panel_sleep_in(q);	/* while the video still runs */
@@ -2846,6 +3132,7 @@ static int q20_fb_blank(int blank, struct fb_info *info)
 		if (level >= 2)
 			q20_fb_dsi_down(q);
 	}
+done:
 	q->blank_level = level;
 	q->n_blank++;
 	pr_info("pocket: blank level %d panel_sleep %d (TG was %d)\n", level,
@@ -2855,6 +3142,13 @@ static int q20_fb_blank(int blank, struct fb_info *info)
 		schedule_delayed_work(&q->unblank_work,
 				      msecs_to_jiffies(q20_fb_blank_max_ms));
 	return 0;
+}
+
+/* For rainier_sleep.c: true = nothing reads the framebuffer, DDR may stop */
+bool rainier_fb_scanout_off(void);
+bool rainier_fb_scanout_off(void)
+{
+	return q20fb.video_on && READ_ONCE(q20fb.blank_level) > 0;
 }
 
 static int q20_fb_step_psleep(void)

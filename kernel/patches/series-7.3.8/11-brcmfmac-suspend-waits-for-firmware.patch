@@ -1,0 +1,94 @@
+wifi: brcmfmac: wait for the firmware load before removing the device in suspend.
+
+A suspend right after a resume removed the bus under the still running
+firmware callback, which then oopsed in brcmf_proto_bcdc_cmplt().
+
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bcmsdh.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/bcmsdh.c
+@@ -1090,6 +1090,8 @@
+ 	dev_set_drvdata(&func->dev, bus_if);
+ 	dev_set_drvdata(&sdiodev->func1->dev, bus_if);
+ 	sdiodev->dev = &sdiodev->func1->dev;
++	init_completion(&sdiodev->fw_done);
++	complete_all(&sdiodev->fw_done);
+ 
+ 	brcmf_sdiod_acpi_save_power_manageable(sdiodev);
+ 	brcmf_sdiod_change_state(sdiodev, BRCMF_SDIOD_DOWN);
+@@ -1212,6 +1214,15 @@
+ 			brcmf_err("Failed to set pm_flags %x\n", sdio_flags);
+ 
+ 	} else {
++		/* The firmware load of the last probe or resume runs in the
++		 * background and uses what is removed here. If it failed, it
++		 * is about to unbind the driver and never completes fw_done.
++		 */
++		if (!wait_for_completion_timeout(&sdiodev->fw_done, 5 * HZ)) {
++			brcmf_err("firmware load still running, no suspend\n");
++			return -EBUSY;
++		}
++
+ 		/* power will be cut so remove device, probe again in resume */
+ 		brcmf_sdiod_intr_unregister(sdiodev);
+ 		brcmf_sdio_cancel_datawork(sdiodev->bus);
+@@ -1219,6 +1230,7 @@
+ 		ret = brcmf_sdiod_remove(sdiodev);
+ 		if (ret)
+ 			brcmf_err("Failed to remove device on suspend\n");
++		sdiodev->pm_removed = true;
+ 	}
+ 
+ 	return ret;
+@@ -1237,6 +1249,11 @@
+ 		return 0;
+ 
+ 	if (!sdiodev->wowl_enabled && cap_power_off) {
++		/* func 1 refused the suspend: nothing was removed */
++		if (!sdiodev->pm_removed)
++			return 0;
++		sdiodev->pm_removed = false;
++
+ 		/* bus was powered off and device removed, probe again */
+ 		ret = brcmf_sdiod_probe(sdiodev);
+ 		if (ret)
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.c
+@@ -4405,6 +4405,7 @@
+ 	}
+ 
+ 	/* ready */
++	complete_all(&sdiod->fw_done);
+ 	return;
+ 
+ free:
+@@ -4545,10 +4546,12 @@
+ 		goto fail;
+ 	}
+ 
++	reinit_completion(&sdiodev->fw_done);
+ 	ret = brcmf_fw_get_firmwares(sdiodev->dev, fwreq,
+ 				     brcmf_sdio_firmware_callback);
+ 	if (ret != 0) {
+ 		brcmf_err("async firmware request failed: %d\n", ret);
++		complete_all(&sdiodev->fw_done);
+ 		kfree(fwreq);
+ 		goto fail;
+ 	}
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.h
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/sdio.h
+@@ -6,6 +6,7 @@
+ #ifndef	BRCMFMAC_SDIO_H
+ #define	BRCMFMAC_SDIO_H
+ 
++#include <linux/completion.h>
+ #include <linux/skbuff.h>
+ #include <linux/firmware.h>
+ #include "firmware.h"
+@@ -193,6 +194,8 @@
+ 	enum brcmf_sdiod_state state;
+ 	struct brcmf_sdiod_freezer *freezer;
+ 	const struct firmware *clm_fw;
++	struct completion fw_done;	/* no firmware load in progress */
++	bool pm_removed;		/* suspend removed the device */
+ };
+ 
+ /* sdio core registers */

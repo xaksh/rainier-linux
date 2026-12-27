@@ -4,9 +4,13 @@ Rainier Power Button Daemon (/dev/input/event1):
   - Short press (< 2.5s): toggle pocket sleep (LCD + kbd backlight off, MDP4/DSI1
     scanout stopped via fb0/blank, grab keypad/sidekeys). After 5 min still
     pocketed, Wi-Fi goes down (wifi-off, ~180 mW); waking brings it back.
+    From then on, on battery and with no sound playing or recording, the phone
+    suspends. It wakes every 400 s, because TrustZone resets it 577 s after the
+    last watchdog pet (docs/SUSPEND.md). "0" in /etc/rainier/pocket-suspend
+    turns this off.
   - Long press (>= 3.0s): clean reboot back to BB10
 """
-import fcntl, os, struct, subprocess, threading, time
+import fcntl, glob, os, struct, subprocess, threading, time
 
 import re as _re
 def _find_ev(substr):
@@ -38,6 +42,64 @@ def wifi_off_delay():
     except (OSError, ValueError):
         return 300
 
+SUSPEND_CONF = "/etc/rainier/pocket-suspend"
+WAKEALARM = "/sys/class/rtc/rtc0/wakealarm"
+BATTERY = "/sys/class/power_supply/max170xx_battery/"
+BATTERY_NOW = BATTERY + "current_now"
+SUSPEND_LOG = "/var/log/q5-suspend.log"
+SUSPEND_S = 400
+
+def read(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+def may_suspend():
+    if read(SUSPEND_CONF, "1") == "0":
+        return False
+    # Kernels without this do not pet the TrustZone watchdog around a suspend.
+    if not os.path.exists("/sys/module/rainier_bus"):
+        return False
+    if int(read(BATTERY_NOW, "0") or 0) >= 0:      # charging, or no gauge
+        return False
+    return not any("RUNNING" in read(p)
+                   for p in glob.glob("/proc/asound/card*/pcm*/sub*/status"))
+
+def log_battery(what):
+    try:
+        if os.path.exists(SUSPEND_LOG) and os.path.getsize(SUSPEND_LOG) > 200000:
+            os.replace(SUSPEND_LOG, SUSPEND_LOG + ".1")
+        with open(SUSPEND_LOG, "a") as f:
+            f.write("%s %s uAh=%s mV=%s soc=%s\n" % (
+                time.strftime("%F %T"), what, read(BATTERY + "charge_counter"),
+                int(read(BATTERY + "voltage_now", "0")) // 1000,
+                read(BATTERY + "capacity")))
+    except (OSError, ValueError):
+        pass
+
+def suspend_loop():
+    """Suspend again and again until the power button ends the pocket mode."""
+    while asleep and wifi_was_off:
+        if may_suspend():
+            log_battery("suspend")
+            try:
+                with open(WAKEALARM, "w") as f:
+                    f.write("0")
+                with open(WAKEALARM, "w") as f:
+                    f.write("+%d" % SUSPEND_S)
+                if asleep and wifi_was_off:
+                    with open("/sys/power/state", "w") as f:
+                        f.write("freeze")
+            except OSError as e:
+                print("suspend:", e, flush=True)
+                time.sleep(20)
+            log_battery("awake")
+            time.sleep(2)       # the button's events arrive, main() acts on them
+        else:
+            time.sleep(20)
+
 asleep = False
 grabbed_fds = []
 wifi_timer = None
@@ -53,6 +115,7 @@ def pocket_wifi_off():
         # Inside the lock, so a wake during wifi-off waits for it to finish
         # before wifi-up runs.
         subprocess.run(["/usr/local/bin/wifi-off"], check=False)
+    suspend_loop()
 
 def set_sleep(sleep_on):
     global asleep, grabbed_fds, wifi_timer, wifi_was_off
@@ -119,14 +182,16 @@ def main():
         now = time.monotonic()
         if val == 1:
             down_t = now
-        elif val == 0 and down_t is not None:
-            held = now - down_t
+        elif val == 0 and (down_t is not None or asleep):
+            # The press that ends a suspend arrives together with its release,
+            # or not at all: while asleep any press counts, however short.
+            held = now - down_t if down_t is not None else 0
             down_t = None
             if held >= 3.0:
                 subprocess.run(["/usr/local/bin/q5-backlight", "on"], check=False)
                 subprocess.run(["sync"], check=False)
                 subprocess.run(["reboot", "-f"], check=False)
-            elif held >= 0.05:
+            elif asleep or held >= 0.05:
                 set_sleep(not asleep)
 
 if __name__ == "__main__":

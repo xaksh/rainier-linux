@@ -12,6 +12,8 @@ if [ "$(tty 2>/dev/null)" = "/dev/tty1" ] && [ ! -f /run/q5-booted ]; then
     setsid /usr/local/bin/wifi-watchdog </dev/null >/dev/null 2>&1 &
     # Boot #40: pocket sleep also puts the panel to sleep (DCS, -45 mW measured)
     echo 1 > /sys/module/rainier_fb/parameters/panel_sleep 2>/dev/null
+    # the whole panel and its supply off in the pocket (docs/SUSPEND.md)
+    echo 1 > /sys/module/rainier_fb/parameters/panel_off 2>/dev/null
     /usr/local/bin/bt-up >/run/bt-up.log 2>&1 &
     # the speaker and microphone paths and levels (play, rec, vol)
     /usr/local/bin/q5-sound init >/run/q5-sound.log 2>&1 &

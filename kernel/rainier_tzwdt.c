@@ -12,6 +12,8 @@
 #include <linux/platform_device.h>
 #include <linux/timer.h>
 #include <linux/jiffies.h>
+#include <linux/suspend.h>
+#include <linux/timekeeping.h>
 #include <linux/smp.h>
 #include <linux/string.h>
 #include <linux/slab.h>
@@ -352,6 +354,34 @@ forget:
 }
 arch_initcall(q20_tz_block_init);
 
+/*
+ * The timer stands still in suspend, TrustZone's clock does not.  Pet right
+ * before a suspend and right after it, so that one sleep may last almost the
+ * whole 577 s; userspace sets the alarm.
+ */
+#define Q20_TZ_PM_MIN_S	30
+static time64_t q20_tz_pm_pet;
+
+static int q20_tz_pm(struct notifier_block *nb, unsigned long event, void *cmd)
+{
+	time64_t now = ktime_get_boottime_seconds();
+
+	if (event != PM_SUSPEND_PREPARE && event != PM_POST_SUSPEND)
+		return NOTIFY_DONE;
+	if (q20_tz_state != Q20_TZ_PETTING ||
+	    (q20_tz_pm_pet && now - q20_tz_pm_pet < Q20_TZ_PM_MIN_S))
+		return NOTIFY_DONE;
+	q20_tz_pm_pet = now;
+	timer_delete_sync(&q20_tz_timer);
+	q20_tz_timer.expires = jiffies + 1;
+	add_timer_on(&q20_tz_timer, 0);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block q20_tz_pm_nb = {
+	.notifier_call = q20_tz_pm,
+};
+
 static void q20_tz_pet_on_cpu0(void *unused)
 {
 	q20_tz_pet();
@@ -462,6 +492,7 @@ static int __init q20_tz_start(void)
 	q20_tz_next = jiffies;
 	add_timer_on(&q20_tz_timer, 0);
 	register_reboot_notifier(&q20_tz_reboot_nb);
+	register_pm_notifier(&q20_tz_pm_nb);
 	return 0;
 
 forget:

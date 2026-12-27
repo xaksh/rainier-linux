@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Mainline Linux 7.3.8 + Debian 13 (<code>trixie</code>) on the BlackBerry Q5 (<code>SQR100-3</code> / Rainier)</strong><br>
-  100% RAM-only handoff from rooted BB10 — zero eMMC writes, dual-core SMP, 48 MHz Wi-Fi, 720×720 i3 desktop, and unlimited uptime.
+  100% RAM-only handoff from rooted BB10 — zero eMMC writes, dual-core SMP, 720×720 i3 desktop, sound, cameras, deep suspend, and unlimited uptime.
 </p>
 
 <p align="center">
@@ -36,6 +36,8 @@ Verified on a real **BlackBerry Q5 `SQR100-3` (`MSM8960_V3.2.1.1_F_R094_Rev:14`)
 | Subsystem | Status | Notes |
 | --- | :---: | --- |
 | **RAM-Only Handoff** | ✅ Verified | Boots straight from BB10 into Linux 7.3.8 in ~7 s; rebooting returns cleanly to stock BB10 |
+| **Start Without a Computer** | ✅ Verified | The BB10 app **Start Linux** starts the kernel from the microSD card ([`docs/BB10-APP.md`](docs/BB10-APP.md)) |
+| **Restart Into a New Kernel** | ✅ Verified | `kexec` straight from Linux, about 15 to 20 s, without BB10 ([`docs/KEXEC.md`](docs/KEXEC.md)) |
 | **Dual-Core SMP (`CPU0` + `CPU1`)** | ✅ Verified | `nproc = 2` via `qcom,rainier-park-smp` (`rainier_smp.c` + `rainier_headsmp.S`) |
 | **Unlimited Uptime** | ✅ Verified | PM8922 TFT WDT disabled + TrustZone WDT petted every 240 s (`2h 18m+` soak verified) |
 | **720×720 60 Hz Display** | ✅ Verified | `rainier_fb` (MDP4 + DSI1 video mode), `quiet` boot → 720×720 Tux `/dev/fb0` splash + X11 `fbdev` + `i3` + JetBrains Mono |
@@ -48,23 +50,28 @@ Verified on a real **BlackBerry Q5 `SQR100-3` (`MSM8960_V3.2.1.1_F_R094_Rev:14`)
 | **All 4 Sensors (`GSBI12`)** | ✅ Verified | ST **`L3GD20`** gyro (`0x6a`) + **`AMI306`** mag (`0x0e`) via IIO, ST **`LIS3DSH`** accel (`0x1d`) + ALS (`0x38`) via `/usr/local/bin/q5-sensors` |
 | **BCM4334 Bluetooth (`GSBI6`)** | ✅ Verified | `hci0` over 4-wire UART (`921600` baud), auto-loads stock `BCM4334B0.hcd` (`build 2517`, `bt-up`), live Classic + BLE scanning (`BlueZ 5.82`) |
 | **Krait Per-Core DVFS (`cpufreq` + SAW2)** | ✅ Verified | `kpss-xcc` + `krait-cc-v1` + `saw0_vreg`/`saw1_vreg` (`cpufreq-dt`), independent `policy0`/`policy1` across `384–1242 MHz` & `950–1225 mV` + `q5-powerd` / `q5-power` AC/BAT auto-scaling |
-| **Power Button Sleep / Wake** | ✅ Verified | `q5-pwrkeyd` on `pmic8xxx_pwrkey`: short press = 0 ms pocket sleep/wake (Wi-Fi/SSH stay up); hold 3s = clean reboot to BB10 |
-| **BCM4334 Wi-Fi (`wlan0`)** | ✅ Verified | `SDCC4` 48 MHz 4-bit SD High-Speed (~600 KB/s sustained, zero `MCI DATA ERR`) |
+| **Power Button Sleep / Wake** | ✅ Verified | `q5-pwrkeyd`: a short press switches the screen off and on; hold 3 s = clean reboot to BB10. Wi-Fi and SSH stay up for the first 5 minutes, then the phone suspends if it runs on battery and no sound plays |
+| **Deep Suspend** | ✅ Verified | Both cores, the L2 logic, the panel, the memory clock and both crystals off: **116 mW** on battery (47-minute test), an estimated 57 h from a full charge. The Power button and the clock alarm wake it ([`docs/SUSPEND.md`](docs/SUSPEND.md)) |
+| **BCM4334 Wi-Fi (`wlan0`)** | ⚠️ Works, with gaps | `SDCC4` 4-bit SD High-Speed at 24 MHz. Open: long transfers can stall the chip (seen at 48, 24 and 16 MHz), and at times nothing arrives for seconds |
 | **USB NCM Ethernet + SSH** | ✅ Verified | `usb0` (`172.16.42.1/24`), instant host SSH & high-speed tunnel |
 | **64 GB External microSD** | ✅ Verified | `SDCC3` (`/dev/mmcblk0p2`), full persistent Debian 13 `trixie` (`armhf`) rootfs |
+| **Speaker & Microphones** | ✅ Verified | Qualcomm `WCD9310` over SLIMbus + LPASS/Q6 DSP; `play`, `rec` and `vol` on the phone |
+| **Internet Radio** | ✅ Verified | `radio`, `radio jazz`, `radio stop`; the Wi-Fi gaps can interrupt it |
+| **Cameras** | ✅ Verified | Photos with both cameras: the `camera` app (Rust) with live preview; no V4L2 or flash yet ([`docs/CAMERA.md`](docs/CAMERA.md)) |
 | **ZeroTier & Sysadmin Stack** | ✅ Verified | `zerotier-one 1.16.2`, `tmux`, `htop`, `nmap`, `mtr`, `iperf3`, `scrot` screenshots (`Alt+p`) |
 
-### Planned & Not Supported
+### Pending & Not Supported
 
 | Subsystem | Status | Notes |
 | --- | :---: | --- |
-| **Bluetooth A2DP Audio & Pairing** | 🔧 Next | PipeWire / BlueZ A2DP headphones & speaker streaming over working `hci0` |
+| **Wi-Fi Stalls & Gaps** | 🔧 Open | Cause unknown; what was ruled out is in [`docs/todo.md`](docs/todo.md) and [`docs/AUDIO-ROADMAP.md`](docs/AUDIO-ROADMAP.md) |
+| **Lower Voltages in Suspend** | 🔧 Next | The RPM's "vdd min" state is not reached yet; the saving is unknown |
+| **Lower Power While Awake** | 🔧 Open | Idle with the screen on still draws about 850 mW; the cores are not switched off in ordinary idle yet |
+| **3D GPU & DRM/KMS (`Adreno 225`)** | 🧪 Started | The kernel powers the GPU up, but nothing uses it: the desktop and the camera app are drawn by the CPU. Needs `drm/msm` + `freedreno` |
+| **Bluetooth A2DP Audio & Pairing** | 📋 Planned | PipeWire / BlueZ A2DP headphones & speaker streaming over working `hci0` |
 | **RGB Notification LED & USB OTG** | 📋 Planned | PM8922 LPG RGB LED + USB host mode / OTG |
-| **3D GPU & DRM/KMS (`Adreno 225`)** | 🧪 Stretch | Mainline `qcom-msm8960.dtsi` lacks `gpu`/`mdp4` nodes; needs `a225` FW, `mmcc-msm8960`, `iommu`, and `drm/msm` + `freedreno` |
-| **Speaker & Microphones** | ✅ Verified | Qualcomm `WCD9310` over SLIMbus + LPASS/Q6 DSP; `play`, `rec` and `vol` on the phone |
-| **Headphone Jack & Earpiece** | ❌ Not Supported | Not started (use Bluetooth A2DP instead) |
-| **Cameras** | ✅ Verified | Photos with both cameras: the `camera` app (Rust) with live preview; no V4L2 yet (`docs/CAMERA.md`) |
-| **Cellular Modem, GPS, NFC** | ❌ Not Supported | Tied to proprietary BB10/Q6/ISP firmware stacks; out of scope |
+| **Headphone Jack & Earpiece** | 📋 Not started | |
+| **Cellular Modem, GPS, NFC** | ❌ Not Supported | Tied to proprietary BB10/Q6 firmware stacks; out of scope |
 
 <p align="center">
   <img src="docs/assets/q5-live-screenshot.png" alt="Live 720x720 fastfetch screenshot captured on BlackBerry Q5" width="460"><br>
@@ -84,16 +91,20 @@ Bringing mainline Linux 7.3.8 up on a locked-bootloader BB10 handset without tou
 
 2. **30× Faster Wi-Fi (`SDCC4` 48 MHz High-Speed)**
    `brcmfmac` initially crawled at ~20 KB/s and locked up with `MCI DATA ERR 0x200` / `0x8`. Switching `sdcc4` to 48 MHz initially failed with `-EBUSY` (`sdc4_clk status stuck at 'off'`) because BB10 left the RCG gated at 48 MHz, causing `gcc-msm8960` to skip `clk_rcg_configure()`.
-   **Fix:** Setting `assigned-clock-rates = <24000000>` wakes the RCG out of BB10's gated state, then `cap-sd-highspeed` + `max-frequency = <48000000>` + `8 mA / 6 mA` TLMM drive strength + `brcmfmac.roamoff=1` jumped throughput to **~600 KB/s** with zero SDIO errors.
+   **Fix at the time:** Setting `assigned-clock-rates = <24000000>` wakes the RCG out of BB10's gated state, then `cap-sd-highspeed` + `max-frequency = <48000000>` + `8 mA / 6 mA` TLMM drive strength + `brcmfmac.roamoff=1` jumped throughput to **~600 KB/s** with zero SDIO errors. Later, long transfers still stalled the chip, so the kernel now runs it at 24 MHz; that did not cure the stalls, which are still open.
 
 3. **Dual-Core SMP Without TrustZone Warm-Boot**
-   Because BlackBerry's signed TrustZone blocks standard MSM8960 SCM CPU1 bring-up, `handoff-loader` parks CPU1 in a tiny `WFE` stub inside preserved memory (`0xbff7b000`). Our mainline `qcom,rainier-park-smp` driver ([`rainier_smp.c`](kernel/rainier_smp.c) + [`rainier_headsmp.S`](kernel/rainier_headsmp.S)) drains stale QNX PPIs/SGIs and releases CPU1 cleanly into Linux in ~6 ms.
+   `handoff-loader` parks CPU1 in a tiny `WFE` stub inside preserved memory (`0xbff7b000`). Our mainline `qcom,rainier-park-smp` driver ([`rainier_smp.c`](kernel/rainier_smp.c) + [`rainier_headsmp.S`](kernel/rainier_headsmp.S)) drains stale QNX PPIs/SGIs and releases CPU1 cleanly into Linux in ~6 ms.
 
 4. **Unlimited Uptime Past BB10's Two Watchdogs**
    BB10 arms both a 53 s PM8922 TFT watchdog (`SSBI 0x2B1`) and a 480 s cryptographic TrustZone watchdog (`bide-msm8x60`). [`rainier_tft.c`](kernel/rainier_tft.c) cleanly disables the TFT WDT (`rainier.tft=off`), while [`rainier_tzwdt.c`](kernel/rainier_tzwdt.c) inherits `bide`'s rolling SHA-256 counter block (`Q20Z`) and pets TrustZone on CPU0 every 240 s.
 
 5. **35-Key Physical Keyboard, Side Buttons & Touchscreen Ergonomics**
    Mainline `pmic8xxx-keypad` had to preserve BB10's inherited `KEYP_CTRL`/`KEYP_SCAN` registers so keys don't stick, and we fixed a physical `KEY_LEFTSHIFT`/`KEY_RIGHTSHIFT` swap plus 1-based PM8922 GPIO indexing (`16/17/37` per `PM8XXX_GPIO_PHYSICAL_OFFSET=1`) in [`qcom-msm8960-blackberry-rainier.dts`](kernel/qcom-msm8960-blackberry-rainier.dts). We also discovered from Q5's `bkltHAL-rainier.so` that Q5 places the `LM3585` LCD backlight on **`GSBI2`** (`0x31`) rather than Classic Q20's `GSBI9`. Together with `q5-touchd` (swipe L/R for fast cursor movement, U/D for scroll, tap to click) and `q5-pwrkeyd` (0 ms pocket sleep/wake), the Q5 behaves like a genuine pocket Linux workstation.
+
+6. **Deep Suspend: 291 mW to 116 mW**
+   With both cores off the phone still drew 291 mW. Qualcomm's power controller (RPM) switches to its sleep settings only when both cores and the L2 cache have told it, and a core's power table can only be reached reliably from that core. Switching off both crystals first hung the phone after it had woken.
+   **Fix:** [`rainier_sleep.c`](kernel/rainier_sleep.c) lets each core write its own table, stops the fast CPU clocks (HFPLLs) before the crystals go off, and starts them again right after the wake.
 
 ---
 
@@ -113,10 +124,12 @@ Bringing mainline Linux 7.3.8 up on a locked-bootloader BB10 handset without tou
 - **[`docs/STAGING.md`](docs/STAGING.md)** — Step-by-step BB10 staging, `pathtrust`, `pmem-object`, `tzwdt-state`, and live handoff launch sequence, plus `ramoops` crash forensics.
 - **[`docs/HOST-COMMANDS.md`](docs/HOST-COMMANDS.md)** — Exact working host-side commands (cmd.exe + WSL): build/pack, staging + pathtrust, handoff fire, verification, ramoops dump/decode.
 - **[`docs/KEXEC.md`](docs/KEXEC.md)** — Restart into a new kernel straight from Linux, without BB10 (about 16 s).
-- **[`docs/BB10-APP.md`](docs/BB10-APP.md)** — BB10 app that starts Linux without a computer (built, not yet tried on the phone).
+- **[`docs/BB10-APP.md`](docs/BB10-APP.md)** — BB10 app that starts Linux without a computer (works since 2026-12-25).
+- **[`docs/SUSPEND.md`](docs/SUSPEND.md)** — Deep suspend: what is switched off, what it saves, and the traps on the way.
+- **[`docs/CAMERA.md`](docs/CAMERA.md)** & **[`docs/AUDIO-ROADMAP.md`](docs/AUDIO-ROADMAP.md)** — How the cameras and the sound work, and what is left.
 - **[`docs/BRINGUP-STORY.md`](docs/BRINGUP-STORY.md)** — Detailed chronological log of Boots #1 → #26 and every hardware/driver fix along the way.
 - **[`docs/hardware.md`](docs/hardware.md)** & **[`docs/memory-map.md`](docs/memory-map.md)** — Verified `SQR100-3` / `R094 Rev 14` hardware manifest and QNX sysram carve-outs.
-- **[`docs/todo.md`](docs/todo.md)** — Active hardware & feature roadmap (Battery gauge, 3 side buttons, backlights, power-button sleep/wake, touchscreen gestures, Bluetooth A2DP).
+- **[`docs/todo.md`](docs/todo.md)** — Active hardware & feature roadmap (done and open items).
 - **[`AGENTS.md`](AGENTS.md)** — Engineering constraints, safety rules, and conventions for human and AI contributors.
 
 ---

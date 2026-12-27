@@ -1,0 +1,160 @@
+cpuidle: qcom-spm: Krait power collapse through BB10's TrustZone, for suspend.
+
+--- a/arch/arm/mach-qcom/Makefile
++++ b/arch/arm/mach-qcom/Makefile
+@@ -16,3 +16,4 @@
+ 
+ #Rainier Q5 internal speaker card (M1.2c-5c/5d)
+ obj-$(CONFIG_RAINIER_CARD) += rainier_q20_classic.o rainier_q6_dai.o rainier_pcm_routing.o rainier_pcm_dsp.o
++obj-$(CONFIG_ARM_QCOM_SPM_CPUIDLE)	+= rainier_pc.o rainier_pc_smc.o rainier_bus.o rainier_sleep.o
+--- a/drivers/cpuidle/cpuidle-qcom-spm.c
++++ b/drivers/cpuidle/cpuidle-qcom-spm.c
+@@ -25,6 +25,7 @@
+ #include <asm/proc-fns.h>
+ 
+ #include "dt_idle_states.h"
++#include "../../arch/arm/mach-qcom/rainier_pc.h"
+ 
+ struct cpuidle_qcom_spm_data {
+ 	struct cpuidle_driver cpuidle_driver;
+@@ -45,9 +46,11 @@
+  *
+  * Retention (PM_SLEEP_MODE_RET) is SAW2-only: the core stays powered at the
+  * retention voltage and wakes in hardware, so no TrustZone warm-boot address
+- * is needed.  BB10's TZ refuses Qualcomm's SCM CPU boot/power-down calls, so
+- * standalone power collapse (qcom,idle-state-spc) and every SCM call have
+- * been removed from this driver for Rainier.
++ * is needed.
++ *
++ * Standalone power collapse (PM_SLEEP_MODE_SPC) switches the core off through
++ * TrustZone, see arch/arm/mach-qcom/rainier_pc.c.  It is used in
++ * suspend-to-idle; in the ordinary idle loop only with spc_idle=1.
+  */
+ #define KRAIT_CPMR_WFI_NOP	BIT(17)
+ 
+@@ -59,6 +62,19 @@
+ module_param(ret_default_on, bool, 0444);
+ MODULE_PARM_DESC(ret_default_on, "Enable SAW2 retention idle state at boot");
+ 
++static bool spc_idle;
++module_param(spc_idle, bool, 0644);
++MODULE_PARM_DESC(spc_idle, "Use power collapse in the ordinary idle loop too");
++
++static bool spc_suspend = true;
++module_param(spc_suspend, bool, 0644);
++MODULE_PARM_DESC(spc_suspend, "Use power collapse in suspend-to-idle");
++
++static bool spc_ok __ro_after_init;
++static unsigned long spc_done[2], spc_aborted[2];
++module_param_array(spc_done, ulong, NULL, 0444);
++module_param_array(spc_aborted, ulong, NULL, 0444);
++
+ static __always_inline u32 krait_cpmr_read(void)
+ {
+ 	u32 val;
+@@ -117,6 +133,62 @@
+ 	return idx;
+ }
+ 
++static int spm_spc(struct spm_driver_data *spm)
++{
++	unsigned int cpu = smp_processor_id();
++	int ret;
++
++	spm_set_low_power_mode(spm, PM_SLEEP_MODE_SPC);
++	ret = rainier_pc_collapse();
++	spm_set_low_power_mode(spm, PM_SLEEP_MODE_STBY);
++	if (ret)
++		spc_aborted[cpu]++;
++	else
++		spc_done[cpu]++;
++	/* a pending interrupt is no failure of the state */
++	return 0;
++}
++
++static int spm_spc_suspend(struct spm_driver_data *spm)
++{
++	int (*hook)(unsigned int) = READ_ONCE(rainier_pc_suspend_hook);
++
++	if (hook && hook(smp_processor_id()) >= 0)
++		return 0;
++	return spm_spc(spm);
++}
++
++/* DT idle states carry CPUIDLE_FLAG_RCU_IDLE: we own ct_cpuidle_*. */
++static __cpuidle int spm_plain_wfi(int idx)
++{
++	ct_cpuidle_enter();
++	rainier_krait_wfi();
++	ct_cpuidle_exit();
++	return idx;
++}
++
++static __cpuidle int spm_enter_spc_state(struct cpuidle_device *dev,
++					 struct cpuidle_driver *drv, int idx)
++{
++	struct cpuidle_qcom_spm_data *data = container_of(drv, struct cpuidle_qcom_spm_data,
++							  cpuidle_driver);
++
++	if (!spc_ok || !spc_idle)
++		return spm_plain_wfi(0);
++	return CPU_PM_CPU_IDLE_ENTER_PARAM(spm_spc, idx, data->spm);
++}
++
++static __cpuidle int spm_s2idle_spc_state(struct cpuidle_device *dev,
++					  struct cpuidle_driver *drv, int idx)
++{
++	struct cpuidle_qcom_spm_data *data = container_of(drv, struct cpuidle_qcom_spm_data,
++							  cpuidle_driver);
++
++	if (!spc_ok || !spc_suspend)
++		return spm_plain_wfi(0);
++	return CPU_PM_CPU_IDLE_ENTER_PARAM(spm_spc_suspend, idx, data->spm);
++}
++
+ static void krait_cpmr_report(void *info)
+ {
+ 	pr_info("qcom-spm-cpuidle: cpu%u MIDR 0x%08x CPMR(c15,c0,5) 0x%08x (bit16 WFE-NOP %u, bit17 WFI-NOP %u)\n",
+@@ -160,6 +232,7 @@
+ 
+ static const struct of_device_id qcom_idle_state_match[] = {
+ 	{ .compatible = "qcom,idle-state-ret", .data = spm_enter_ret_state },
++	{ .compatible = "qcom,idle-state-spc", .data = spm_enter_spc_state },
+ 	{ },
+ };
+ 
+@@ -168,7 +241,7 @@
+ 	struct platform_device *pdev;
+ 	struct device_node *cpu_node, *saw_node;
+ 	struct cpuidle_qcom_spm_data *data;
+-	int ret;
++	int ret, i;
+ 
+ 	cpu_node = of_cpu_device_node_get(cpu);
+ 	if (!cpu_node)
+@@ -203,11 +276,13 @@
+ 	if (ret <= 0)
+ 		return ret ? : -ENODEV;
+ 
+-	if (!ret_default_on) {
+-		int i;
++	for (i = 1; i < data->cpuidle_driver.state_count; i++) {
++		struct cpuidle_state *s = &data->cpuidle_driver.states[i];
+ 
+-		for (i = 1; i < data->cpuidle_driver.state_count; i++)
+-			data->cpuidle_driver.states[i].flags |= CPUIDLE_FLAG_OFF;
++		if (s->enter == spm_enter_spc_state)
++			s->enter_s2idle = spm_s2idle_spc_state;
++		else if (!ret_default_on)
++			s->flags |= CPUIDLE_FLAG_OFF;
+ 	}
+ 
+ 	return cpuidle_register(&data->cpuidle_driver, NULL);
+@@ -224,6 +299,7 @@
+ 		 krait_wfi_fixup ? "on" : "off", ret_default_on ? "enabled" : "disabled");
+ 	on_each_cpu(krait_cpmr_report, NULL, 1);
+ 	rainier_dump_l2_saw(&pdev->dev);
++	spc_ok = !rainier_pc_init();
+ 
+ 	for_each_present_cpu(cpu) {
+ 		ret = spm_cpuidle_register(&pdev->dev, cpu);

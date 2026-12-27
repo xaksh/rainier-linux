@@ -113,6 +113,9 @@ Execute **one phase at a time**, measuring `q5-power` unplugged after each phase
 
 ### Phase 4 — Krait `cpuidle`: SAW2 Retention (`PM_SLEEP_MODE_RET`) Before SPC (High Impact, Higher Risk)
 
+> **Corrected 2026-12-27:** BB10's TrustZone accepts the warm-boot and power-down calls;
+> the "constraint" below was an assumption. See [SUSPEND.md](SUSPEND.md).
+
 **Goal:** Let idle Krait cores drop below shallow ARM `WFI` without triggering BlackBerry TrustZone's blocked warm-boot SCM path.
 
 1. **CRITICAL TrustZone Constraint (Verified in `drivers/cpuidle/cpuidle-qcom-spm.c`):**

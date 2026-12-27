@@ -22,15 +22,15 @@ Ranked by expected gain against effort. mW are unplugged deltas.
 | # | Item | Gain | Status / risk | Where |
 |---|------|------|---------------|-------|
 | 1 | Wi-Fi off after 5 min pocketed | −27 mW measured on Boot #39 (Phase 1: −179 mW, older Wi-Fi setup) | Installed; `wifi-off`/`wifi-up` verified. Low risk | `q5-pwrkeyd`, `wifi-off` |
-| 2 | Display scanout stop on pocket (`pocket_stop` 1/2) | SoC side only −30…50 mW (Boot #39, near noise) | Panel freezes/blacks out on restart: needs panel wake commands (see #5). Default off | `kernel/rainier_fb.c` |
+| 2 | Display scanout stop on pocket (`pocket_stop` 1/2) | SoC side only −30…50 mW (Boot #39, near noise) | Replaced by #5 (`panel_off=1`) | `kernel/rainier_fb.c` |
 | 3 | SAW2 retention cpuidle + `mpm_sclk` clocksource | −100…250 mW HYPOTHESIS | Clocksource VERIFIED (2 ms drift / 90 s). Cross-CPU wakeups still 2–3 s; next: enter retention via the TZ call CAF uses with 2 CPUs online (`SCM_L2_RETENTION`). Medium-high | patch 0006, 0008 |
 | 4 | USB controller off on battery | −42 mW VERIFIED | Blocked: `ci_hdrc_msm` rebind breaks the UDC. Try gadget unbind (`UDC=""`) + PHY low-power mode instead of a driver unbind | `q5-powerd` |
-| 5 | Panel asleep (DCS Display Off + Sleep In) while pocketed | the larger share: ~252 mW panel+bias when BB10 slept (Phase 1); Boot #39 baseline with a dead panel was ~190 mW lower | Needs DSI command TX in video mode (or a switch to command mode and back) and DCS Sleep Out + Display On on wake; also what #2 needs to restart the panel. Top display lever | `rainier_fb.c` |
-| 6 | LM3585 bias off while pocketed | part of the 252 mW | Writes LM3585 reg 0x01, which `q5-backlight` deliberately never touches. Needs datasheet/BB10 trace first. Medium | `q5-backlight` |
+| 5 | Panel asleep and its supply off while pocketed | about 60 to 70 mW in suspend | Done 2026-12-27 (`panel_off=1`) | [SUSPEND.md](SUSPEND.md) |
+| 6 | LM3585 bias off while pocketed | part of #5 | Done 2026-12-27 with #5 | [SUSPEND.md](SUSPEND.md) |
 | 7 | Gate unused clocks (`clk_ignore_unused` removal) | ≤ 50 mW HYPOTHESIS | Only after `rainier_fb` claims its clocks. Medium (display/bus hang) | DTS + cmdline |
-| 8 | Lower DDR/bus votes (RPM) | UNKNOWN, maybe large | BB10 leaves RPM votes; Linux can't see them. Needs `qcom_rpm` client votes for EBI1/fabrics. Research | `qcom-rpm`, interconnect |
-| 9 | Real suspend (s2idle) + RTC wake for the TZ watchdog | small without power collapse | Dropped for now; revisit after #2/#3 | — |
-| 10 | Standalone power collapse (SPC) | larger than retention | Needs TrustZone warm-boot (`qcom_scm_set_warm_boot_addr`) to work from BB10's TZ. High risk | patch 0006 |
+| 8 | Lower DDR/bus votes (RPM) | about 10 mA in suspend together with the L2 | Done for suspend 2026-12-27 (RPM sleep set); awake there is no saving in idle | `rainier_bus.c`, `rainier_sleep.c` |
+| 9 | Real suspend (s2idle) + RTC wake for the TZ watchdog | 116 mW on battery | Done 2026-12-27: cores, L2, memory clock and both crystals off; pocket mode suspends by itself. Next: lower voltages ("vdd min") | [SUSPEND.md](SUSPEND.md) |
+| 10 | Standalone power collapse (SPC) | larger than retention | TrustZone accepts it (VERIFIED 2026-12-27); used in suspend, not in ordinary idle yet | [SUSPEND.md](SUSPEND.md) |
 | 11 | Userspace: fewer wakeups | 5–30 mW HYPOTHESIS | `powertop` audit; i3status interval, `q5-touchd`/`q5-sensors` polling, ZeroTier keepalive | rootfs |
 | 12 | Wi-Fi PM tuning | small | `iw wlan0 set power_save on` (done); DTIM/listen interval, `brcmfmac` `roamoff` (done) | `wifi-up` |
 | 13 | Dim backlight default / auto-brightness via ALS | 0–40 mW at high levels | ALS is already readable (`q5-sensors`) | userspace |
@@ -88,7 +88,7 @@ real panel driver; (c) switch the desktop to KMS.
 
 | Area | State | What's needed |
 |------|-------|---------------|
-| Internal audio (speaker, earpiece, jack, mics) | **Speaker written, UNTESTED** — card registers (Boot #65, VERIFIED); full speaker path added 2026-12-24, needs a boot. Earpiece, jack and mics not started | WCD9310 (Tabla v2) on SLIMbus + LPASS. Mainline has no `wcd9310` driver. bb2droid's proven path **adopts the Q6 DSP BB10 leaves running — no firmware load**. Full roadmap + milestones (M1.2c-3 spike → speaker/mic): `docs/AUDIO-ROADMAP.md`. BT A2DP remains the cheap fallback |
+| Internal audio (speaker, earpiece, jack, mics) | Speaker and both microphones work (2026-12-24) | Earpiece and headphone jack not started, see `docs/AUDIO-ROADMAP.md` |
 | Bluetooth audio (A2DP) | BT works | PipeWire + BlueZ A2DP; userspace only |
 | Cellular modem (data, SMS, calls) | Not started | Modem is up from BB10 (not reset). bb2droid adopted SMD/QMUX channels on 3.4 (`q20_modem`). Mainline: `qcom_smd`/`rpmsg` + `qrtr`/QMI, `rmnet` over A2 BAM-DMUX (no mainline BAM-DMUX for 8960 data, INFERRED). Large, high value |
 | GPS/GNSS | Not started | Lives in the modem (QMI LOC). Comes after the modem |
@@ -98,7 +98,7 @@ real panel driver; (c) switch the desktop to KMS.
 | NFC | Unknown | Identify chip (likely NXP PN544/PN547 on I2C), then `nfc` driver + DTS |
 | Proximity / hall | Unknown | Check sensors bus (GSBI12) for a proximity sensor |
 | USB OTG / host | Device mode only | ci_hdrc role switch + VBUS from PMIC; ID pin |
-| Suspend/resume | Not supported | s2idle path, wake sources (pwrkey, keypad, RTC, Wi-Fi OOB), TZ watchdog pet |
+| Suspend/resume | Works: 116 mW, wakes by Power button and RTC | Keypad and Wi-Fi wake, lower voltages |
 | SDCC3 (microSD) DMA | PIO | BAM likely unreachable like SDCC4 (Boot #38). Leave PIO |
 | HW crypto / RNG | Unknown | `qcom-rng` (PRNG at 0x1a500000 on 8960?), crypto engine; nice to have |
 | Thermal | Gauge temperature only | TSENS (`qcom-tsens` 8960 support exists) + thermal zones + cpufreq cooling |

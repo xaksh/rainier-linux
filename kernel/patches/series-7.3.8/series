@@ -7,3 +7,5 @@
 07-mmci-qcom-pio-fixes.patch
 08-pmic8xxx-keypad-bb10-handoff.patch
 09-chipidea-stop-at-shutdown.patch
+10-spm-power-collapse.patch
+11-brcmfmac-suspend-waits-for-firmware.patch

@@ -1,0 +1,40 @@
+mmc: mmci: Qualcomm SDCC: start looking for read data after the command.
+
+mmci sets up a read before it sends the command. Qualcomm's msm_sdcc sets
+RX_DATA_PEND on every read, so that the data path waits for the command, and
+leaves three clocks between the two register writes. mmci defines the bit but
+never sets it. On its own this did not cure the Wi-Fi freeze (see patch 15).
+
+--- a/drivers/mmc/host/mmci.c
++++ b/drivers/mmc/host/mmci.c
+@@ -1921,6 +1921,10 @@
+ 	    (host->variant->datactrl_first || mrq->data->flags & MMC_DATA_READ))
+ 		mmci_start_data(host, mrq->data);
+ 
++	/* rainier: like msm_sdcc, 3 clocks between data and command setup */
++	if (mrq->data && host->variant->qcom_fifo && host->cclk)
++		udelay(DIV_ROUND_UP(3 * USEC_PER_SEC, host->cclk));
++
+ 	if (mrq->sbc)
+ 		mmci_start_command(host, mrq->sbc, 0);
+ 	else
+--- a/drivers/mmc/host/mmci_qcom_dml.c
++++ b/drivers/mmc/host/mmci_qcom_dml.c
+@@ -182,7 +182,16 @@
+ 
+ static u32 qcom_get_dctrl_cfg(struct mmci_host *host)
+ {
+-	return MCI_DPSM_ENABLE | (host->data->blksz << 4);
++	u32 datactrl = MCI_DPSM_ENABLE | (host->data->blksz << 4);
++
++	/*
++	 * rainier: like msm_sdcc, wait for the command before looking for
++	 * the start bits. The read is set up before the command is sent.
++	 */
++	if (host->data->flags & MMC_DATA_READ)
++		datactrl |= MCI_DPSM_QCOM_RX_DATA_PEND;
++
++	return datactrl;
+ }
+ 
+ static struct mmci_host_ops qcom_variant_ops = {

@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""
+Rainier Touchscreen Gesture Daemon (/dev/input/event2, Synaptics TM2425-002 0..2250):
+  - Uses a single persistent `xdotool -` stdin pipe (zero fork overhead, zero races!)
+  - Horizontal swipe: clean, fast Left / Right cursor movement
+  - Vertical swipe:   smooth scroll up / down
+  - Quick tap:        accurate X11 click at (x, y)
+  - Respects /run/q5-asleep (set by q5-pwrkeyd during pocket sleep)
+  - With Q5_TOUCH=uinput (Sway) a virtual keyboard and pointer instead of xdotool
+"""
+import fcntl, os, struct, subprocess
+
+import re as _re
+def _find_ev(substr):
+    name = ""
+    with open("/proc/bus/input/devices") as f:
+        for line in f:
+            if line.startswith("N: Name="):
+                name = line
+            elif line.startswith("H: Handlers=") and substr in name:
+                m = _re.search(r"event\d+", line)
+                if m:
+                    return "/dev/input/" + m.group(0)
+    return None
+TOUCH_DEV = _find_ev("Synaptics") or "/dev/input/event3"
+SLEEP_FLAG = "/run/q5-asleep"
+EVIOCGRAB = 0x40044590
+
+EV_SYN = 0x00
+EV_KEY = 0x01
+EV_ABS = 0x03
+BTN_TOUCH = 330
+ABS_X = 0x00
+ABS_Y = 0x01
+ABS_MT_TRACKING_ID = 0x39
+ABS_MT_POSITION_X = 0x35
+ABS_MT_POSITION_Y = 0x36
+
+FMT = "llHHi"
+SZ = struct.calcsize(FMT)
+
+MAX_AXIS = 2250.0
+SCREEN = 720.0
+DEADZONE = 75
+STEP_X = 85
+STEP_Y = 100
+
+ENV = os.environ.copy()
+ENV["DISPLAY"] = ":0"
+
+class Uinput:
+    """The few xdotool commands used here, as events of two virtual devices."""
+    KEYS = {"Left": 105, "Right": 106}
+    BTN_LEFT, REL_WHEEL = 0x110, 8
+
+    def __init__(self):
+        self.keys = self.create("Q5 touch keys", keys=self.KEYS.values())
+        self.ptr = self.create("Q5 touch pointer", keys=[self.BTN_LEFT], rel=[self.REL_WHEEL], size=int(SCREEN))
+        self.n = 0
+
+    @staticmethod
+    def create(name, keys=(), rel=(), size=0):
+        fd = os.open("/dev/uinput", os.O_WRONLY)
+        fcntl.ioctl(fd, 0x40045564, EV_KEY)             # UI_SET_EVBIT
+        for k in keys:
+            fcntl.ioctl(fd, 0x40045565, k)              # UI_SET_KEYBIT
+        if rel:
+            fcntl.ioctl(fd, 0x40045564, 2)
+            for r in rel:
+                fcntl.ioctl(fd, 0x40045566, r)          # UI_SET_RELBIT
+        if size:
+            fcntl.ioctl(fd, 0x40045564, EV_ABS)
+            for a in (ABS_X, ABS_Y):                    # UI_ABS_SETUP
+                fcntl.ioctl(fd, 0x401C5504, struct.pack("HHiiiiii", a, 0, 0, 0, size - 1, 0, 0, 10))
+        fcntl.ioctl(fd, 0x405C5503, struct.pack("HHHH80sI", 6, 0x5135, 1, 1, name.encode(), 0))
+        fcntl.ioctl(fd, 0x5501)                         # UI_DEV_CREATE
+        return fd
+
+    @staticmethod
+    def emit(fd, *events):
+        for ev_type, code, val in events + ((EV_SYN, 0, 0),):
+            os.write(fd, struct.pack(FMT, 0, 0, ev_type, code, val))
+
+    def run(self, cmd):
+        w = cmd.split()
+        if w[0] == "key":
+            k = self.KEYS[w[1]]
+            self.emit(self.keys, (EV_KEY, k, 1))
+            self.emit(self.keys, (EV_KEY, k, 0))
+            return
+        # The input layer drops a position that did not change: one pixel aside.
+        self.n ^= 1
+        x, y = int(w[1]), int(w[2])
+        self.emit(self.ptr, (EV_ABS, ABS_X, min(719, x + self.n)), (EV_ABS, ABS_Y, y))
+        if w[4] == "1":
+            self.emit(self.ptr, (EV_KEY, self.BTN_LEFT, 1))
+            self.emit(self.ptr, (EV_KEY, self.BTN_LEFT, 0))
+        else:
+            self.emit(self.ptr, (2, self.REL_WHEEL, 1 if w[4] == "4" else -1))
+
+uinput = Uinput() if os.environ.get("Q5_TOUCH") == "uinput" else None
+xdo_proc = None
+
+def send_xdo(cmd):
+    global xdo_proc
+    if uinput:
+        uinput.run(cmd)
+        return
+    if xdo_proc is None or xdo_proc.poll() is not None:
+        xdo_proc = subprocess.Popen(
+            ["xdotool", "-"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=ENV,
+            text=True,
+            bufsize=1,
+        )
+    try:
+        xdo_proc.stdin.write(cmd + "\n")
+        xdo_proc.stdin.flush()
+    except OSError:
+        xdo_proc = None
+
+def main():
+    fd = os.open(TOUCH_DEV, os.O_RDONLY)
+    fcntl.ioctl(fd, EVIOCGRAB, 1)
+
+    touching = False
+    # The kernel only reports changes: ask where the last touch was.
+    cur_x, cur_y = (struct.unpack("6i", fcntl.ioctl(fd, 0x80184540 + c, bytes(24)))[0]
+                    for c in (ABS_MT_POSITION_X, ABS_MT_POSITION_Y))
+    start_x = start_y = 0
+    acc_x = acc_y = 0
+    axis = None
+    moved = fresh = False
+
+    try:
+        while True:
+            data = os.read(fd, SZ)
+            if len(data) != SZ:
+                continue
+            _, _, ev_type, code, val = struct.unpack(FMT, data)
+
+            if ev_type == EV_ABS:
+                if code in (ABS_X, ABS_MT_POSITION_X):
+                    cur_x = val
+                elif code in (ABS_Y, ABS_MT_POSITION_Y):
+                    cur_y = val
+                elif code == ABS_MT_TRACKING_ID:
+                    if val >= 0 and not touching:
+                        touching = True
+                        fresh = True
+                        acc_x = acc_y = 0
+                        axis = None
+                        moved = False
+                    elif val < 0 and touching:
+                        touching = False
+                        if not moved and not os.path.exists(SLEEP_FLAG):
+                            sx = max(0, min(719, int(cur_x * SCREEN / MAX_AXIS)))
+                            sy = max(0, min(719, int(cur_y * SCREEN / MAX_AXIS)))
+                            send_xdo(f"mousemove {sx} {sy} click 1")
+                        axis = None
+            elif ev_type == EV_KEY and code == BTN_TOUCH:
+                if val == 1 and not touching:
+                    touching = True
+                    fresh = True
+                    acc_x = acc_y = 0
+                    axis = None
+                    moved = False
+                elif val == 0 and touching:
+                    touching = False
+                    if not moved and not os.path.exists(SLEEP_FLAG):
+                        sx = max(0, min(719, int(cur_x * SCREEN / MAX_AXIS)))
+                        sy = max(0, min(719, int(cur_y * SCREEN / MAX_AXIS)))
+                        send_xdo(f"mousemove {sx} {sy} click 1")
+                    axis = None
+            elif ev_type == EV_SYN and touching:
+                if os.path.exists(SLEEP_FLAG):
+                    continue
+                if fresh:               # the position comes after the tracking id
+                    fresh = False
+                    start_x, start_y = cur_x, cur_y
+                    continue
+                dx = cur_x - start_x
+                dy = cur_y - start_y
+                if axis is None:
+                    if abs(dx) >= DEADZONE or abs(dy) >= DEADZONE:
+                        axis = "h" if abs(dx) >= abs(dy) else "v"
+                        moved = True
+                        acc_x = cur_x
+                        acc_y = cur_y
+                elif axis == "h":
+                    step_dx = cur_x - acc_x
+                    while step_dx >= STEP_X:
+                        send_xdo("key Right")
+                        acc_x += STEP_X
+                        step_dx = cur_x - acc_x
+                    while step_dx <= -STEP_X:
+                        send_xdo("key Left")
+                        acc_x -= STEP_X
+                        step_dx = cur_x - acc_x
+                elif axis == "v":
+                    step_dy = cur_y - acc_y
+                    while step_dy >= STEP_Y:
+                        send_xdo("mousemove 360 360 click 4")
+                        acc_y += STEP_Y
+                        step_dy = cur_y - acc_y
+                    while step_dy <= -STEP_Y:
+                        send_xdo("mousemove 360 360 click 5")
+                        acc_y -= STEP_Y
+                        step_dy = cur_y - acc_y
+    finally:
+        try:
+            fcntl.ioctl(fd, EVIOCGRAB, 0)
+        except OSError:
+            pass
+        os.close(fd)
+
+if __name__ == "__main__":
+    main()

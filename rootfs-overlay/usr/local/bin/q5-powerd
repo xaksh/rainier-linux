@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os, subprocess, time
+import os, signal, subprocess, sys, time
 from collections import deque
 
 KBD_PATH = "/sys/class/backlight/rainier-kbd/brightness"
@@ -180,6 +180,50 @@ def apply_profile(plugged):
         if not os.path.exists("/run/q5-bt-off"):
             subprocess.run(["hciconfig", "hci0", "up"], stderr=subprocess.DEVNULL)
 
+# Notification LED (kernel/rainier_led.c): orange while charging, green when
+# full, dark on battery. Hands off while /run/q5-led-hold exists, so that other
+# programs can use the light; /etc/rainier/led-off keeps it dark for good.
+LEDS = "/sys/class/leds"
+CAPACITY = "/sys/class/power_supply/max170xx_battery/capacity"
+LED_DARK, LED_CHARGING, LED_FULL = (0, 0, 0), (255, 80, 0), (0, 255, 0)
+led_now = None      # what this program last wrote; None: unknown
+led_full = False
+
+def led_write(rgb):
+    global led_now
+    if rgb == led_now:
+        return
+    try:
+        for name, value in zip(("red", "green", "blue"), rgb):
+            open(f"{LEDS}/{name}:status/brightness", "w").write(str(value))
+        led_now = rgb
+    except OSError:
+        led_now = None
+
+def led_update(plugged):
+    global led_now, led_full
+    if os.path.exists("/run/q5-led-hold"):
+        led_now = None
+        return
+    try:
+        cap = int(open(CAPACITY).read())
+    except (OSError, ValueError):
+        cap = 0
+    # The gauge moves a little around 99 % with the cable in.
+    led_full = cap >= (95 if led_full else 98)
+    if not plugged or os.path.exists("/etc/rainier/led-off"):
+        led_write(LED_DARK)
+    else:
+        led_write(LED_FULL if led_full else LED_CHARGING)
+
+def stop(*_):
+    if not os.path.exists("/run/q5-led-hold"):
+        led_write(LED_DARK)
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+subprocess.run(["modprobe", "-q", "rainier_led"], stderr=subprocess.DEVNULL)
+
 last = None
 bat_since = None
 while True:
@@ -208,4 +252,5 @@ while True:
               and not os.path.exists("/run/q5-usb-keep")
               and time.monotonic() - bat_since >= USB_OFF_AFTER_S):
             usb_off()
+    led_update(plugged)
     time.sleep(3)

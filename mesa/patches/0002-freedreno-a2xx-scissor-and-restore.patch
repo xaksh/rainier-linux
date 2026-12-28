@@ -1,0 +1,46 @@
+freedreno/a2xx: fix the last scissor row/column and drifting restores
+
+1. The common code keeps scissor maxx/maxy inclusive, PA_SC_WINDOW_SCISSOR_BR
+   is exclusive.  Every scissored draw, and any draw reaching the right or
+   bottom edge of the framebuffer, lost its last column and row.
+2. The mem2gmem blit took over the pixel center of an earlier draw.  With the
+   wrong one, a restored tile moved by one pixel on each partial redraw.
+
+Verified on the handset: 48 of 48 rectangles exact (tools/gpu-test/gl_edges.py,
+12 of 22 wrong before), and Sway's partial redraws equal a full redraw
+(tools/gpu-test/sway_redraw.sh, up to 11,000 wrong pixels before).
+
+Apply after 0001 from the mesa-25.0.7 source root with:
+  patch -p1 -N < 0002-freedreno-a2xx-scissor-and-restore.patch
+
+--- a/src/gallium/drivers/freedreno/a2xx/fd2_emit.c
++++ b/src/gallium/drivers/freedreno/a2xx/fd2_emit.c
+@@ -303,8 +303,9 @@
+       OUT_RING(ring, CP_REG(REG_A2XX_PA_SC_WINDOW_SCISSOR_TL));
+       OUT_RING(ring, xy2d(scissor->minx, /* PA_SC_WINDOW_SCISSOR_TL */
+                           scissor->miny));
+-      OUT_RING(ring, xy2d(scissor->maxx, /* PA_SC_WINDOW_SCISSOR_BR */
+-                          scissor->maxy));
++      /* maxx/maxy are inclusive, the register is exclusive: */
++      OUT_RING(ring, xy2d(scissor->maxx + 1, /* PA_SC_WINDOW_SCISSOR_BR */
++                          scissor->maxy + 1));
+ 
+       ctx->batch->max_scissor.minx =
+          MIN2(ctx->batch->max_scissor.minx, scissor->minx);
+--- a/src/gallium/drivers/freedreno/a2xx/fd2_gmem.c
++++ b/src/gallium/drivers/freedreno/a2xx/fd2_gmem.c
+@@ -312,6 +312,14 @@
+                      A2XX_PA_SU_SC_MODE_CNTL_FRONT_PTYPE(PC_DRAW_TRIANGLES) |
+                      A2XX_PA_SU_SC_MODE_CNTL_BACK_PTYPE(PC_DRAW_TRIANGLES));
+ 
++   /* Do not inherit the pixel center of the last draw: the restored tile
++    * would be sampled half a pixel off and move by one pixel.
++    */
++   OUT_PKT3(ring, CP_SET_CONSTANT, 2);
++   OUT_RING(ring, CP_REG(REG_A2XX_PA_SU_VTX_CNTL));
++   OUT_RING(ring, A2XX_PA_SU_VTX_CNTL_PIX_CENTER(PIXCENTER_OGL) |
++                     A2XX_PA_SU_VTX_CNTL_QUANT_MODE(ONE_SIXTEENTH));
++
+    OUT_PKT3(ring, CP_SET_CONSTANT, 2);
+    OUT_RING(ring, CP_REG(REG_A2XX_PA_SC_AA_MASK));
+    OUT_RING(ring, 0x0000ffff);

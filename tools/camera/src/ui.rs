@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! The app: X11 window with shared memory, buttons and keys. One thread runs the
-//! camera, one draws, and each photo is developed in one of its own.
+//! The app: window, buttons and keys. In Sway the GPU draws the picture (`wl`, `gl`);
+//! in i3, or without a GPU, the processor does, into an X11 window with shared memory.
+//! One thread runs the camera, one draws, and each photo is developed in one of its own.
 
-use crate::cam::Camera;
-use crate::isp::Preview;
+use crate::cam::{Camera, Mode};
+use crate::isp::{Balance, Preview};
 use crate::save::{self, Photo};
+use crate::wl;
 use fontdue::{Font, FontSettings};
 use std::error::Error;
 use std::path::Path;
@@ -18,7 +20,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 pub const W: usize = 720;
-const H: usize = 720;
+pub const H: usize = 720;
 /// The picture is 4:3 at the top, the buttons are below it.
 pub const VIEW_H: usize = 540;
 
@@ -27,11 +29,15 @@ const SHUTTER: (i32, i32) = (360, 52); // x, radius
 const SWITCH: (i32, i32) = (110, 38);
 const LAST: (usize, usize, usize, usize) = (556, 584, 124, 93);
 
-const BG: u32 = 0x0d1117;
-const FG: u32 = 0xe6edf3;
-const DIM: u32 = 0x30363d;
-const GOOD: u32 = 0x56d364;
-const WARN: u32 = 0xe3b341;
+// the first byte is for the GPU: how much a pixel covers the picture
+const BG: u32 = 0xff0d1117;
+const FG: u32 = 0xffe6edf3;
+const DIM: u32 = 0xff30363d;
+const GOOD: u32 = 0xff56d364;
+const WHITE: u32 = 0xffffffff;
+const WARN: u32 = 0xffe3b341;
+
+const OPAQUE: u32 = 0xff000000;
 
 /// The power key's daemon puts this here while the phone sleeps.
 const ASLEEP: &str = "/run/q5-asleep";
@@ -46,7 +52,7 @@ struct Canvas {
 fn blend(a: u32, b: u32, f: f32) -> u32 {
     let f = (f.clamp(0.0, 1.0) * 256.0) as u32;
     let c = |s: u32| ((a >> s & 255) * (256 - f) + (b >> s & 255) * f) >> 8 << s;
-    c(16) | c(8) | c(0)
+    c(24) | c(16) | c(8) | c(0)
 }
 
 impl Canvas {
@@ -115,7 +121,7 @@ impl Canvas {
                         s[2] += p & 255;
                     }
                 }
-                self.px[(y0 + y) * W + x0 + x] = s[0] / 16 << 16 | s[1] / 16 << 8 | s[2] / 16;
+                self.px[(y0 + y) * W + x0 + x] = OPAQUE | s[0] / 16 << 16 | s[1] / 16 << 8 | s[2] / 16;
             }
         }
     }
@@ -130,7 +136,7 @@ fn load_font() -> Option<Font> {
 
 /* ---- window -------------------------------------------------------------- */
 
-struct Window {
+struct XWindow {
     x: RustConnection,
     win: u32,
     gc: u32,
@@ -142,8 +148,8 @@ struct Window {
     canvas: Canvas,
 }
 
-impl Window {
-    fn open(title: &str) -> Result<Window, Box<dyn Error>> {
+impl XWindow {
+    fn open(title: &str) -> Result<XWindow, Box<dyn Error>> {
         let (x, n) = x11rb::connect(None).map_err(|e| format!("no screen ({e}); start it from the desktop"))?;
         let s = x.setup().roots[n].clone();
         let (win, gc, seg) = (x.generate_id()?, x.generate_id()?, x.generate_id()?);
@@ -177,7 +183,7 @@ impl Window {
         let keys = map.keysyms.chunks(map.keysyms_per_keycode as usize).map(|k| k.to_vec()).collect();
         x.map_window(win)?;
         x.flush()?;
-        Ok(Window { x, win, gc, seg, depth: s.root_depth, keys, key_min: lo as usize, canvas: Canvas { px, font: load_font() } })
+        Ok(XWindow { x, win, gc, seg, depth: s.root_depth, keys, key_min: lo as usize, canvas: Canvas { px, font: load_font() } })
     }
 
     /// Lines `y` to `y + h` to the screen; returns when the server has read them.
@@ -207,8 +213,82 @@ impl Window {
     }
 }
 
+pub enum Input {
+    Key(Key),
+    Tap(i32, i32),
+    /// draw everything
+    Expose,
+    Close,
+}
+
+/// The app's window, one or the other.
+enum Window {
+    X(XWindow),
+    Gpu(wl::Window, Canvas),
+}
+
+impl Window {
+    fn open(title: &str) -> Result<Window, Box<dyn Error>> {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("CAMERA_CPU").is_none() {
+            match wl::Window::open(title) {
+                Ok(w) => return Ok(Window::Gpu(w, Canvas { px: vec![0; W * H].leak(), font: load_font() })),
+                Err(e) => eprintln!("camera: not drawn by the GPU: {e}"),
+            }
+        }
+        Ok(Window::X(XWindow::open(title)?))
+    }
+
+    fn gpu(&self) -> bool {
+        matches!(self, Window::Gpu(..))
+    }
+
+    fn canvas(&mut self) -> &mut Canvas {
+        match self {
+            Window::X(w) => &mut w.canvas,
+            Window::Gpu(_, c) => c,
+        }
+    }
+
+    /// Lines `y` to `y + h` of the canvas to the screen.
+    fn put(&mut self, y: usize, h: usize) -> Result<(), Box<dyn Error>> {
+        match self {
+            Window::X(w) => w.put(y, h),
+            Window::Gpu(w, c) => {
+                w.gl.canvas(c.px, y, h);
+                w.present()
+            }
+        }
+    }
+
+    fn hidden(&self) -> Result<bool, Box<dyn Error>> {
+        Ok(match self {
+            // i3 hides the window's parent, which sends no event
+            Window::X(w) => w.x.get_window_attributes(w.win)?.reply()?.map_state != MapState::VIEWABLE,
+            Window::Gpu(w, _) => w.hidden(),
+        })
+    }
+
+    fn poll(&mut self) -> Result<Vec<Input>, Box<dyn Error>> {
+        let w = match self {
+            Window::X(w) => w,
+            Window::Gpu(w, _) => return w.poll(),
+        };
+        let mut all = vec![];
+        while let Some(e) = w.x.poll_for_event()? {
+            match e {
+                Event::Expose(e) if e.count == 0 => all.push(Input::Expose),
+                Event::KeyPress(e) => all.push(Input::Key(w.key(&e))),
+                Event::ButtonPress(e) if e.detail == 1 => all.push(Input::Tap(e.event_x as i32, e.event_y as i32)),
+                Event::ClientMessage(_) => all.push(Input::Close),
+                _ => (),
+            }
+        }
+        Ok(all)
+    }
+}
+
 #[derive(PartialEq, Clone, Copy)]
-enum Key {
+pub enum Key {
     Shoot,
     Switch,
     Last,
@@ -220,7 +300,7 @@ enum Key {
 
 /// One picture (W x VIEW_H) until a key, a tap or 20 seconds.
 pub fn show(small: &[u32]) -> Result<(), Box<dyn Error>> {
-    let w = Window::open("Photo")?;
+    let w = XWindow::open("Photo")?;
     let y = (H - VIEW_H) / 2;
     w.canvas.px.fill(0);
     w.canvas.px[y * W..][..W * VIEW_H].copy_from_slice(small);
@@ -248,7 +328,7 @@ enum Cmd {
     Pause(bool),
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug)]
 struct Info {
     seconds: f32,
     gain: f32,
@@ -256,8 +336,17 @@ struct Info {
     fps: f32,
 }
 
+/// A frame for the screen: ready, or raw for the GPU.
+struct Frame {
+    rgb: Vec<u32>,
+    raw: Vec<u8>,
+    mode: &'static Mode,
+    balance: Balance,
+    boost: f32,
+}
+
 enum Ev {
-    Frame(Vec<u32>, Info),
+    Frame(Frame, Info),
     /// None: still looking
     Focus(f32, f32, Option<bool>),
     Shutter,
@@ -268,7 +357,8 @@ enum Ev {
 struct Worker {
     ev: SyncSender<Ev>,
     /// drawn pictures come back to be used again
-    spare: Receiver<Vec<u32>>,
+    spare: Receiver<Frame>,
+    gpu: bool,
     preview: Option<Preview>,
     last: Instant,
     fps: f32,
@@ -281,10 +371,16 @@ impl Worker {
         self.fps += (1.0 / dt.max(0.001) - self.fps) * 0.1;
         // none back yet: the screen is behind, leave this frame out
         let Ok(mut buf) = self.spare.try_recv() else { return };
-        if !self.preview.as_ref().is_some_and(|p| p.is_for(c.mode)) {
-            self.preview = Some(Preview::new(c.mode, W, VIEW_H));
+        if self.gpu {
+            buf.raw.clear();
+            buf.raw.extend_from_slice(&c.raw);
+            (buf.mode, buf.balance, buf.boost) = (c.mode, c.balance, c.boost());
+        } else {
+            if !self.preview.as_ref().is_some_and(|p| p.is_for(c.mode)) {
+                self.preview = Some(Preview::new(c.mode, W, VIEW_H));
+            }
+            self.preview.as_mut().unwrap().run(c.mode, &c.px, c.balance, c.boost(), &mut buf.rgb);
         }
-        self.preview.as_mut().unwrap().run(c.mode, &c.px, c.balance, c.boost(), &mut buf);
         let info = Info {
             seconds: c.exposure.seconds(c.mode),
             gain: c.exposure.gain as f32 / 256.0,
@@ -336,7 +432,7 @@ impl Worker {
                 continue;
             }
             if cam.is_none() {
-                cam = Some(Camera::open(front)?);
+                cam = Some(Camera::open(front, self.gpu)?);
                 focused = false;
             }
             let cam = cam.as_mut().unwrap();
@@ -397,6 +493,8 @@ struct App {
     viewing: bool,
     bias: i32,
     dead: bool,
+    /// what is over the GPU's picture
+    layer: String,
 }
 
 impl App {
@@ -405,7 +503,7 @@ impl App {
     }
 
     fn buttons(&mut self) {
-        let c = &mut self.w.canvas;
+        let c = self.w.canvas();
         c.rect(0, VIEW_H, W, H - VIEW_H, BG);
         let busy = self.pending > 0;
         c.ring(SHUTTER.0, BUTTON_Y, SHUTTER.1 as f32 - 5.0, SHUTTER.1 as f32, if busy { WARN } else { FG });
@@ -423,10 +521,10 @@ impl App {
 
     /// Over the picture.
     fn overlay(&mut self) {
-        let c = &mut self.w.canvas;
+        let c = self.w.canvas();
         let shade = |c: &mut Canvas, y: usize, h: usize| {
             for p in &mut c.px[y * W..(y + h) * W] {
-                *p = *p >> 1 & 0x7f7f7f;
+                *p = (*p >> 1 & 0x7f7f7f7f) + 0x80000000;
             }
         };
         c.ring(W as i32 - 34, 34, -1.0, 24.0, DIM);
@@ -476,11 +574,25 @@ impl App {
         }
     }
 
-    fn picture(&mut self, buf: &[u32]) -> Result<(), Box<dyn Error>> {
-        self.w.canvas.px[..W * VIEW_H].copy_from_slice(buf);
-        if self.flash.is_some_and(|t| t.elapsed() < Duration::from_millis(120)) {
-            for p in &mut self.w.canvas.px[..W * VIEW_H] {
-                *p = blend(*p, 0xffffff, 0.6);
+    fn picture(&mut self, f: &Frame) -> Result<(), Box<dyn Error>> {
+        let flash = self.flash.is_some_and(|t| t.elapsed() < Duration::from_millis(120));
+        if let Window::Gpu(w, _) = &mut self.w {
+            w.gl.picture(f.mode, &f.raw, f.balance, f.boost)?;
+            // the layer over it is drawn again only when something in it changes
+            let now = Instant::now();
+            let (message, focus) = (self.message.as_ref().filter(|m| m.2 >= now), self.focus.filter(|f| f.2.is_none() || f.3 >= now));
+            let look = format!("{flash} {message:?} {focus:?} {:?} {}", self.info, self.bias);
+            if look == self.layer {
+                return w.present();
+            }
+            self.layer = look;
+            self.w.canvas().px[..W * VIEW_H].fill(0);
+        } else {
+            self.w.canvas().px[..W * VIEW_H].copy_from_slice(&f.rgb);
+        }
+        if flash {
+            for p in &mut self.w.canvas().px[..W * VIEW_H] {
+                *p = blend(*p, WHITE, 0.6);
             }
         }
         self.overlay();
@@ -495,7 +607,10 @@ impl App {
     fn view_last(&mut self, on: bool) -> Result<(), Box<dyn Error>> {
         self.viewing = on && self.last.is_some();
         if let (true, Some(p)) = (self.viewing, &self.last) {
-            self.w.canvas.px[..W * VIEW_H].copy_from_slice(&p.small);
+            for (o, p) in self.w.canvas().px[..W * VIEW_H].iter_mut().zip(&p.small) {
+                *o = OPAQUE | p;
+            }
+            self.layer.clear();
             self.overlay();
             self.w.put(0, VIEW_H)?;
         } else if on {
@@ -564,17 +679,19 @@ impl App {
 }
 
 pub fn run(front: bool) -> Result<(), Box<dyn Error>> {
-    let w = Window::open("Camera")?;
-    w.canvas.px.fill(BG);
+    let mut w = Window::open("Camera")?;
+    w.canvas().px.fill(BG);
+    let gpu = w.gpu();
     let (cmd, cmds) = channel();
     let (ev_tx, evs) = sync_channel(4);
     let (give, spare) = channel();
     for _ in 0..2 {
-        give.send(vec![0u32; W * VIEW_H])?;
+        let rgb = vec![0; if gpu { 0 } else { W * VIEW_H }];
+        give.send(Frame { rgb, raw: vec![], mode: &crate::cam::FRONT, balance: Balance::default(), boost: 1.0 })?;
     }
     let ev = ev_tx.clone();
     let worker = std::thread::spawn(move || {
-        let mut wk = Worker { ev, spare, preview: None, last: Instant::now(), fps: 0.0 };
+        let mut wk = Worker { ev, spare, gpu, preview: None, last: Instant::now(), fps: 0.0 };
         if let Err(e) = wk.run(&cmds, front) {
             let _ = wk.ev.send(Ev::Failed(e.to_string()));
         }
@@ -593,15 +710,15 @@ pub fn run(front: bool) -> Result<(), Box<dyn Error>> {
         viewing: false,
         bias: 0,
         dead: false,
+        layer: String::new(),
     };
     let mut open = true;
     let (mut hidden, mut looked) = (false, Instant::now());
     while open {
-        // on another workspace: i3 hides the window's parent, which sends no event
+        // on another workspace
         if looked.elapsed() > Duration::from_millis(500) {
             looked = Instant::now();
-            let state = app.w.x.get_window_attributes(app.w.win)?.reply()?.map_state;
-            if hidden != (state != MapState::VIEWABLE) {
+            if hidden != app.w.hidden()? {
                 hidden = !hidden;
                 app.cmd.send(Cmd::Pause(hidden)).ok();
             }
@@ -625,8 +742,9 @@ pub fn run(front: bool) -> Result<(), Box<dyn Error>> {
                 app.saving += 1;
                 app.bottom()?;
                 // the old picture stays bright until the camera is back
-                for p in &mut app.w.canvas.px[..W * VIEW_H] {
-                    *p = blend(*p, 0xffffff, 0.6);
+                app.layer.clear();
+                for p in &mut app.w.canvas().px[..W * VIEW_H] {
+                    *p = blend(*p, WHITE, 0.6);
                 }
                 app.w.put(0, VIEW_H)?;
             }
@@ -646,26 +764,25 @@ pub fn run(front: bool) -> Result<(), Box<dyn Error>> {
                 app.dead = true;
                 app.pending = 0;
                 app.say(e.lines().next().unwrap_or("").into(), WARN, 3600);
+                if gpu {
+                    app.w.canvas().px[..W * VIEW_H].fill(0);
+                }
                 app.overlay();
                 app.w.put(0, VIEW_H)?;
                 app.bottom()?;
             }
             Err(_) => (),
         }
-        while let Some(e) = app.w.x.poll_for_event()? {
-            open &= match e {
-                Event::Expose(e) if e.count == 0 => {
+        for i in app.w.poll()? {
+            open &= match i {
+                Input::Expose => {
                     app.buttons();
                     app.w.put(0, H)?;
                     true
                 }
-                Event::KeyPress(e) => {
-                    let k = app.w.key(&e);
-                    app.act(k)?
-                }
-                Event::ButtonPress(e) if e.detail == 1 => app.tap(e.event_x as i32, e.event_y as i32)?,
-                Event::ClientMessage(_) => false,
-                _ => true,
+                Input::Key(k) => app.act(k)?,
+                Input::Tap(x, y) => app.tap(x, y)?,
+                Input::Close => false,
             };
         }
     }

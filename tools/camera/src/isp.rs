@@ -19,10 +19,13 @@ impl Default for Balance {
     }
 }
 
-/// Six 10-bit pixels in 64 bits, little endian.
-pub fn unpack(m: &Mode, raw: &[u8], px: &mut Vec<u16>) {
+/// Six 10-bit pixels in 64 bits, little endian. Only the lines that `want` names.
+pub fn unpack(m: &Mode, raw: &[u8], px: &mut Vec<u16>, want: impl Fn(usize) -> bool) {
     px.resize(m.w * m.h, 0);
-    for (line, out) in raw.chunks_exact(m.stride()).zip(px.chunks_exact_mut(m.w)) {
+    for (y, (line, out)) in raw.chunks_exact(m.stride()).zip(px.chunks_exact_mut(m.w)).enumerate() {
+        if !want(y) {
+            continue;
+        }
         for (b, o) in line.chunks_exact(8).zip(out.chunks_mut(6)) {
             let lo = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
             let hi = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
@@ -250,7 +253,7 @@ impl Preview {
 pub fn develop(m: &Mode, raw: &[u8], bal: Balance) -> (usize, usize, Vec<u8>) {
     let (w, h) = (m.pw(), m.h);
     let mut px = vec![];
-    unpack(m, raw, &mut px);
+    unpack(m, raw, &mut px, |_| true);
     let c = Colour::new(m, bal, 1.0);
     let mut out = vec![0u8; w * h * 3];
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());

@@ -5,9 +5,11 @@
 //!   photo [front] [-n]  one picture from the terminal (this program's other name)
 
 mod cam;
+mod gl;
 mod isp;
 mod save;
 mod ui;
+mod wl;
 
 use cam::Camera;
 
@@ -24,7 +26,7 @@ Pictures go to ~/Pictures.";
 fn photo(front: bool, show: bool) -> Result<(), String> {
     println!("Hold still...");
     let err = |e: std::io::Error| e.to_string();
-    let mut c = Camera::open(front).map_err(err)?;
+    let mut c = Camera::open(front, false).map_err(err)?;
     c.settle(|_| ()).map_err(err)?;
     if !c.autofocus((0.5, 0.5), &mut |_| ()).map_err(err)? {
         println!("nothing to focus on in the middle, focused far");

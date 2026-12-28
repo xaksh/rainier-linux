@@ -11,17 +11,31 @@ if [ ! -s "$MACF" ]; then
 	h=$(sha256sum /etc/machine-id | cut -c1-10)
 	echo "02:$(echo "$h" | sed 's/\(..\)/\1:/g; s/:$//')" > "$MACF"
 fi
-ip link set wlan0 down 2>/dev/null
-ip link set wlan0 address "$(cat "$MACF")" 2>/dev/null || true
+# The same address in a board file: a suspend or sdio-reset removes the card,
+# and the driver would come back with a random one. It reads this file then.
+FW=/lib/firmware/brcm/brcmfmac4334-sdio
+BOARD=$FW.blackberry,rainier.txt
+if [ -s "$FW.txt" ]; then
+	{ grep -vi '^macaddr=' "$FW.txt"; echo "macaddr=$(cat "$MACF")"; } > "$BOARD.new"
+	if cmp -s "$BOARD.new" "$BOARD"; then rm -f "$BOARD.new"; else mv "$BOARD.new" "$BOARD"; fi
+fi
+if [ "$(cat /sys/class/net/wlan0/address 2>/dev/null)" != "$(cat "$MACF")" ]; then
+	ip link set wlan0 down 2>/dev/null
+	ip link set wlan0 address "$(cat "$MACF")" 2>/dev/null || true
+fi
 ip link set wlan0 up
-wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant/wpa_supplicant.conf 2>/dev/null || true
+# wpa_supplicant and dhcpcd stay when the card goes away and pick it up again.
+pgrep -x wpa_supplicant >/dev/null ||
+	wpa_supplicant -B -i wlan0 -c /etc/wpa_supplicant/wpa_supplicant.conf 2>/dev/null || true
 i=0
 while [ $i -lt 30 ] && ! iw dev wlan0 link | grep -q '^Connected'; do sleep 1; i=$((i + 1)); done
 iw dev wlan0 set power_save on 2>/dev/null || true
 # Boot #34: boot-time DHCP gets no answer until a later rebind; keep a
 # debug log of each boot's attempt to find out why.
-dhcpcd -d --logfile /run/dhcpcd-wlan0.log -b wlan0
-(iw event -t > /run/iw-event.log 2>&1 &)
+# Not "dhcpcd wlan0": that one exits for good when the card goes away.
+# --nodev: there is no udev here to wait for.
+pgrep -x dhcpcd >/dev/null || dhcpcd -d --logfile /run/dhcpcd-wlan0.log -b --nodev --allowinterfaces wlan0
+pgrep -x iw >/dev/null || (iw event -t > /run/iw-event.log 2>&1 &)
 for t in 20 40 80; do
 	sleep "$t"
 	ip -4 addr show wlan0 | grep -q 'inet 192\.\|inet 10\.\|inet 172\.' && exit 0

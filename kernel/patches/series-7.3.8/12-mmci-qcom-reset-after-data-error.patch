@@ -1,0 +1,23 @@
+mmc: mmci: Qualcomm SDCC: reset the controller after a data error.
+
+Qualcomm's msm_sdcc resets the controller after every data error; mmci left it
+as it was. On its own this did not cure the Wi-Fi freeze (see patch 15).
+
+--- a/drivers/mmc/host/mmci.c
++++ b/drivers/mmc/host/mmci.c
+@@ -1457,6 +1457,15 @@
+ 		if (!data->stop) {
+ 			if (host->variant->cmdreg_stop && data->error)
+ 				mmci_stop_command(host);
++			else if (host->variant->qcom_fifo && host->rst &&
++				 data->error)
++				/*
++				 * rainier: like msm_sdcc, reset the block
++				 * after a data error, or every later read
++				 * times out. mmci_irq_thread() does it and
++				 * ends the request.
++				 */
++				host->irq_action = IRQ_WAKE_THREAD;
+ 			else
+ 				mmci_request_end(host, data->mrq);
+ 		} else if (host->mrq->sbc && !data->error) {

@@ -11,7 +11,9 @@
  *	3  and both crystals off, only while the display does not scan out
  *	   (default)
  *   runs, told, dark   suspends that reached level 1, 2, 3
- *   busy         times a CPU clock still came from an HFPLL: L2 and crystals stayed on
+ *   busy         times a CPU clock still came from an HFPLL, or the display came
+ *		  on after the sleep set was made without memory clock: L2 and
+ *		  crystals stayed on
  *   bad          times a core did not take the sequence and slept on its own
  *
  * The SPM sequences are CAF msm-3.4's (board-8960.c, idle level "ON, GDHS, MAX,
@@ -86,6 +88,7 @@ static DEFINE_RAW_SPINLOCK(lock);
 static unsigned int now, asleep;
 static u32 pll_mode[3];
 static bool pll_off;
+static bool bus_off;	/* the sleep set stops the memory clock */
 
 /* rainier_fb.c */
 bool rainier_fb_scanout_off(void);
@@ -176,7 +179,8 @@ static int sleep_hook(unsigned int cpu)
 		return -EINVAL;
 	}
 	raw_spin_lock(&lock);
-	if (++asleep == 2 && !hfpll_idle()) {
+	if (++asleep == 2 && (!hfpll_idle() ||
+			      (bus_off && !rainier_fb_scanout_off()))) {
 		busy++;		/* the L2 stays on, so the RPM keeps the active set */
 	} else if (asleep == 2) {
 		if (now > 2) {
@@ -262,6 +266,7 @@ static int sleep_pm(struct notifier_block *nb, unsigned long event, void *unused
 	case PM_SUSPEND_PREPARE:
 		if (l > 2 && !off)
 			l = 2;
+		bus_off = l > 1 && off;
 		if (l > 1 && sleep_set(off ? 0 : BUS_LIT_KHZ, l < 3))
 			l = 1;
 		if (l) {

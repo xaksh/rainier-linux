@@ -1,0 +1,44 @@
+Build the display, camera and LED modules with the kernel, so that a new
+kernel no longer drops them.
+
+--- a/arch/arm/mach-qcom/Kconfig
++++ b/arch/arm/mach-qcom/Kconfig
+@@ -71,6 +71,29 @@
+ 	  translation off, chip-id verification.  Every step is conditional,
+ 	  so it is a no-op on a healthy GPU.  Say N for any normal build.
+ 
++config RAINIER_KMS
++	tristate "Rainier (BlackBerry Q5) DRM display on top of rainier_fb"
++	depends on RAINIER_TFT_WDT && DRM
++	select DRM_KMS_HELPER
++	select DRM_GEM_DMA_HELPER
++	help
++	  A DRM/KMS device for the running 720x720 scanout, so that a Wayland
++	  compositor shows buffers drawn by the Adreno 225 without a copy.
++	  rainier_fb keeps the panel.  Build it as a module.
++
++config RAINIER_CAM
++	tristate "Rainier (BlackBerry Q5) cameras"
++	depends on ARCH_QCOM && DEBUG_FS
++	help
++	  Both cameras, through debugfs, for the camera program.  Build it as
++	  a module.
++
++config RAINIER_LED
++	tristate "Rainier (BlackBerry Q5) notification LED"
++	depends on MFD_PM8XXX && LEDS_CLASS
++	help
++	  The red, green and blue LED above the screen.  Build it as a module.
++
+ config RAINIER_AUDIO_STATE
+ 	bool "Rainier (BlackBerry Q5) read-only audio hardware state probe"
+ 	depends on ARCH_QCOM
+--- a/arch/arm/mach-qcom/Makefile
++++ b/arch/arm/mach-qcom/Makefile
+@@ -17,3 +17,6 @@
+ #Rainier Q5 internal speaker card (M1.2c-5c/5d)
+ obj-$(CONFIG_RAINIER_CARD) += rainier_q20_classic.o rainier_q6_dai.o rainier_pcm_routing.o rainier_pcm_dsp.o
+ obj-$(CONFIG_ARM_QCOM_SPM_CPUIDLE)	+= rainier_pc.o rainier_pc_smc.o rainier_bus.o rainier_sleep.o
++obj-$(CONFIG_RAINIER_KMS)	+= rainier_kms.o
++obj-$(CONFIG_RAINIER_CAM)	+= rainier_cam.o
++obj-$(CONFIG_RAINIER_LED)	+= rainier_led.o

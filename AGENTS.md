@@ -30,7 +30,7 @@ Every human or AI agent working in this repository **MUST** obey these rules wit
 | **Linux RAM Banks** | `0x90000000..0xBF0FFFFF` (753 MiB) and `0xC0000000..0xFFFFFFFF` (1024 MiB) — strictly excludes TZ (`0x8f700000`), Q6/LPASS, EFS, and BB10 preservedmem (`0xbf1f7000..0xbfff6fff`) |
 | **Preserved Memory** | `bb2droid_trace` @ `0xbfefb000` (512 KiB; `ramoops` at `0xbff3b000`, 256 KiB); `bb2droid_park` @ `0xbff7b000` (4 KiB, CPU1 park stub + `Q20Z` TZ block at `+0x400`) |
 | **External microSD** | `SDCC3` (`0x12180000`, PIO mode, `L6=2.95V`, `L7=1.80V`) |
-| **Wi-Fi** | BCM4334 on `SDCC4` (`0x121c0000`, PIO, 24 MHz; sustained bulk traffic can still halt brcmfmac (OPEN, Boot #36), `WL_REG_ON = GPIO 79`, `host-wake = GPIO 42`) |
+| **Wi-Fi** | BCM4334 on `SDCC4` (`0x121c0000`, PIO, 24 MHz; the halt under bulk traffic is fixed since kernel #31, see `docs/WIFI.md`; `WL_REG_ON = GPIO 79`, `host-wake = GPIO 42`) |
 | **Display** | 720×720 60 Hz (`MDP4` SPI 75 + `DSI1` SPI 82, `LDO10=2.85V`, `LDO17=1.80V`, `LDO2=1.20V`) |
 | **Keyboard** | 5×7 matrix on `pm8921_keypad` (`KEY_LEFTSHIFT` & `KEY_RIGHTSHIFT` corrected in DTS) + Power key on `/dev/input/event1` |
 | **Battery Gauge** | `MAX17047/50` at `0x36` on `GSBI3` I2C (`gpio16`/`gpio17`, `assigned-clock-rates = <15060000>` required to wake BB10-gated RCG) |

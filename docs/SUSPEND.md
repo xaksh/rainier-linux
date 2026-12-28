@@ -160,6 +160,12 @@ test module, 16 with the kernel, 64 MB of memory unchanged). The MPM watches the
 (TLMM 104 = MPM pin 5): the RTC and the power button both wake the phone. With the display
 scanning out the kernel stays at level 2.
 
+Since kernel #33 the display is checked twice, before the sleep set is made and again when the
+second core goes down. If it came on in between, the L2 stays on, the RPM keeps the active set
+and `busy` counts it. `rainier_fb_scanout_off()` also reads the timing generator, because unblank
+starts it before it clears `blank_level`. Six suspends with the screen off reached level 3 and
+one with it on level 2, `busy` 0 (VERIFIED). The race itself was not provoked.
+
 On battery (pocket mode, 17:25 to 18:13, 8 suspends, 0 failed): 21.5 mAh in 2,843 s, 27 mA
 at 4.25 V, **116 mW**, after 249 mW with the crystals on and 291 mW before that. That is
 about 57 h from a full charge (INFERRED from one stretch of 47 minutes). The RPM counted

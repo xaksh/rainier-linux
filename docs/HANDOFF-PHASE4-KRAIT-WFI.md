@@ -339,6 +339,8 @@ first minutes after brcmfmac comes up.
   cores sit in WFI). The patch stays (harmless, may help under light load);
   it is no longer a priority lever.
 - Total ~847 mW unplugged active idle (Boot #34: 880 mW with USB on).
+- (Corrected 2026-12-27: 0x200 is a start bit error, not an overrun, and the halt is
+  fixed since kernel #31; see [WIFI.md](WIFI.md).)
 - **Wi-Fi SDIO halt root cause:** first error `MCI DATA ERR status=0x200`
   (RX FIFO overrun), then `brcmf_sdio_dpc: failed backplane access over SDIO,
   halting operation`. SDCC4 runs PIO at 48 MHz (24 MB/s into a 64-byte

@@ -1058,7 +1058,10 @@ static bool cam_ready(int blk, int n)
 
 /*
  * PLL2 at BB10's 800 MHz (L 29, M 17, N 27).  Found running after some
- * hand-offs: then it is used as it is and left on.
+ * hand-offs: then it is used as it is and left on.  Otherwise it is started in
+ * the order of the 8960 tree (clock-pll.c sr_pll_clk_enable()): out of reset,
+ * then bypass off.  In the generic order, bypass first, it does not lock again
+ * once it has been stopped; bb2droid found this (kernel/msm8960 patch 0122).
  */
 static int pll2_on(void)
 {
@@ -1081,10 +1084,10 @@ static int pll2_on(void)
 	for (i = 0; i < 2000 && (mm_r(MM_PLL2_STATUS) & PLL2_LOCK); i++)
 		udelay(1);
 	pll2_started = true;
-	mm_set(MM_PLL2_MODE, BIT(1));
-	udelay(10);
 	mm_set(MM_PLL2_MODE, BIT(2));
-	udelay(50);
+	udelay(10);
+	mm_set(MM_PLL2_MODE, BIT(1));
+	udelay(60);
 	for (i = 0; i < 5000 && held < 50; i++) {
 		held = (mm_r(MM_PLL2_STATUS) & PLL2_LOCK) ? held + 1 : 0;
 		udelay(1);
@@ -1096,6 +1099,7 @@ static int pll2_on(void)
 		note("PLL2 does not lock (STATUS 0x%x)", mm_r(MM_PLL2_STATUS));
 		return -ETIMEDOUT;
 	}
+	note("PLL2 started at 800 MHz (STATUS 0x%x)", mm_r(MM_PLL2_STATUS));
 	return 0;
 }
 

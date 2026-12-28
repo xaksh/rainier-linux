@@ -35,6 +35,9 @@
 	aliases {
 		serial0 = &gsbi9_serial;
 		serial1 = &gsbi8_serial;
+		/* fixed numbers: root= needs the card at mmcblk0, Wi-Fi may answer first */
+		mmc0 = &sdcc3;
+		mmc1 = &sdcc4;
 	};
 
 	chosen {

@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Choose the desktop: q5-desktop [sway|i3]
+
+sway  drawn by the GPU (Wayland)     i3  drawn by the processor (X11)
+
+The choice is kept for the next starts. Open programs are closed. If Sway
+ends within 20 seconds of its start, i3 comes instead.
+"""
+import fcntl, os, signal, subprocess, sys, time
+
+CONF, PIDFILE = "/etc/rainier/desktop", "/run/q5-desktop.pid"
+STOP = "/run/q5-desktop.switch"
+VT_SETMODE, VT_ACTIVATE, VT_WAITACTIVE = 0x5602, 0x5606, 0x5607
+KDSETMODE, KDSKBMODE, TIOCSCTTY = 0x4B3A, 0x4B45, 0x540E
+
+def choice():
+    try:
+        return "sway" if open(CONF).read().strip() == "sway" else "i3"
+    except OSError:
+        return "i3"
+
+def reset_vt(fd):
+    """A desktop that died can leave its terminal in graphics mode."""
+    for req, arg in ((KDSETMODE, 0), (KDSKBMODE, 3), (VT_SETMODE, bytes(8))):
+        try:
+            fcntl.ioctl(fd, req, arg)
+        except OSError:
+            pass
+
+def light_up():
+    """If the power button had the screen off, its daemon went without undoing it."""
+    try:
+        out = subprocess.run(["/usr/local/bin/q5-backlight"], capture_output=True, text=True).stdout
+        dark = "LCD raw: 0 " in out
+        if os.path.exists("/run/q5-asleep"):
+            os.remove("/run/q5-asleep")
+            dark = True
+        if dark:
+            with open("/sys/class/graphics/fb0/blank", "w") as f:
+                f.write("0")
+            subprocess.run(["/usr/local/bin/q5-backlight", "on"])
+    except OSError as e:
+        print("light_up:", e, flush=True)
+
+def session():
+    """Runs desktops on tty1, one after the other."""
+    if os.getpid() != os.getsid(0):
+        try:
+            os.setsid()
+        except OSError:
+            pass
+    tty = os.open("/dev/tty1", os.O_RDWR)
+    try:
+        fcntl.ioctl(tty, TIOCSCTTY, 1)
+    except OSError:
+        pass
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    with open(PIDFILE, "w") as f:
+        f.write(str(os.getpid()))
+    env = dict(os.environ, HOME="/root", LANG="C.UTF-8", LC_ALL="C.UTF-8")
+    subprocess.run(["/usr/local/bin/q5-input-links"])
+    want = choice()
+    while True:
+        # the helpers of the desktop before; each desktop starts its own
+        subprocess.run(["pkill", "-f", "python3 /usr/local/bin/q5-(touchd|pwrkeyd|powerd)"])
+        light_up()
+        reset_vt(tty)
+        fcntl.ioctl(tty, VT_ACTIVATE, 1)
+        t = time.monotonic()
+        cmd = ["/usr/local/bin/q5-start-sway"] if want == "sway" else \
+              ["startx", "--", "/usr/lib/xorg/Xorg", ":0", "vt1", "-nolisten", "tcp", "-nocursor"]
+        with open("/run/q5-desktop.log", "a") as log:
+            log.write("%s start %s\n" % (time.strftime("%T"), want)); log.flush()
+            rc = subprocess.run(cmd, stdin=tty, stdout=log, stderr=log, env=env, cwd="/root").returncode
+            log.write("%s %s ended (%d)\n" % (time.strftime("%T"), want, rc))
+        if os.path.exists(STOP):
+            os.remove(STOP)
+            want = choice()
+        elif want == "sway" and time.monotonic() - t < 20:
+            want = "i3"
+        time.sleep(1)
+
+def running():
+    try:
+        pid = int(open(PIDFILE).read())
+        return pid if b"q5-desktop" in open("/proc/%d/cmdline" % pid, "rb").read() else 0
+    except (OSError, ValueError):
+        return 0
+
+def main():
+    arg = sys.argv[1] if len(sys.argv) == 2 else ""
+    if arg == "--session":
+        session()
+    if arg not in ("sway", "i3"):
+        print(__doc__.strip() + "\n\nNow chosen: " + choice())
+        return
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    with open(CONF, "w") as f:
+        f.write(arg + "\n")
+    # On its own: the terminal this was typed in closes with the desktop.
+    if os.fork():
+        return
+    os.setsid()
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    null = os.open("/dev/null", os.O_RDWR)
+    for fd in range(3):
+        os.dup2(null, fd)
+    alive = running()
+    if alive:
+        open(STOP, "w").close()
+    subprocess.run(["pkill", "-x", "sway"])
+    subprocess.run(["pkill", "-f", "/usr/bin/sway -c /etc/sway/q5.conf"])
+    subprocess.run(["pkill", "-x", "Xorg"])
+    if not alive:
+        time.sleep(3)
+        os.execv(sys.executable, [sys.executable, os.path.realpath(__file__), "--session"])
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,111 @@
+mmc: mmci: Qualcomm SDCC: do not give up a read at the start bit flag.
+
+The flag (status 0x200, MCI_STARTBITERR) can come up while the read goes on: the
+counter had moved by 20 bytes when the interrupt was handled, and one such read
+finished well when left alone. msm_sdcc never enables the flag. Let the read
+finish, and end it after 250 ms if it does not. Look at the flag once per
+request: it probably comes back at once, which would explain why kernel #29,
+without that limit, hung.
+Patch 15 removes the cause seen on Wi-Fi; this one is the safety net.
+
+--- a/drivers/mmc/host/mmci.c
++++ b/drivers/mmc/host/mmci.c
+@@ -636,6 +636,14 @@
+ 
+ 	BUG_ON(host->data);
+ 
++	if (host->qcom_start_err) {
++		host->qcom_start_err = false;
++		cancel_delayed_work(&host->qcom_start_err_work);
++		writel(MCI_STARTBITERR, host->base + MMCICLEAR);
++		writel(readl(host->base + MMCIMASK0) | MCI_STARTBITERR,
++		       host->base + MMCIMASK0);
++	}
++
+ 	host->mrq = NULL;
+ 	host->cmd = NULL;
+ 
+@@ -1395,6 +1403,28 @@
+ 	if (!data)
+ 		return;
+ 
++	/*
++	 * rainier: the Qualcomm block goes on receiving after this flag, and
++	 * msm_sdcc never looks at it. Giving up here leaves the card in the
++	 * middle of a transfer. Let it finish; qcom_start_err_work ends the
++	 * request if it does not.
++	 */
++	if (host->variant->qcom_fifo && (status & MCI_STARTBITERR)) {
++		status &= ~MCI_STARTBITERR;
++		if (!host->qcom_start_err) {
++			host->qcom_start_err = true;
++			/* it can come back at once: once per request is enough */
++			writel(readl(host->base + MMCIMASK0) & ~MCI_STARTBITERR,
++			       host->base + MMCIMASK0);
++			dev_warn_ratelimited(mmc_dev(host->mmc),
++				"start bit flag, %u of %u bytes to go\n",
++				readl(host->base + MMCIDATACNT),
++				data->blksz * data->blocks);
++			schedule_delayed_work(&host->qcom_start_err_work,
++					      msecs_to_jiffies(250));
++		}
++	}
++
+ 	/* First check for errors */
+ 	status_err = status & (host->variant->start_err |
+ 			       MCI_DATACRCFAIL | MCI_DATATIMEOUT |
+@@ -1897,6 +1927,26 @@
+ 	return host->irq_action;
+ }
+ 
++/* rainier: a read that did not finish after a start bit flag */
++static void mmci_qcom_start_err_work(struct work_struct *work)
++{
++	struct mmci_host *host = container_of(work, struct mmci_host,
++					      qcom_start_err_work.work);
++	bool reset = false;
++	unsigned long flags;
++
++	spin_lock_irqsave(&host->lock, flags);
++	if (host->qcom_start_err && host->mrq && host->data) {
++		host->irq_action = IRQ_HANDLED;
++		mmci_data_irq(host, host->data, MCI_DATATIMEOUT);
++		reset = host->irq_action == IRQ_WAKE_THREAD;
++	}
++	spin_unlock_irqrestore(&host->lock, flags);
++
++	if (reset)
++		mmci_irq_thread(0, host);
++}
++
+ static void mmci_request(struct mmc_host *mmc, struct mmc_request *mrq)
+ {
+ 	struct mmci_host *host = mmc_priv(mmc);
+@@ -2490,6 +2540,8 @@
+ 		INIT_DELAYED_WORK(&host->ux500_busy_timeout_work,
+ 				  ux500_busy_timeout_work);
+ 
++	INIT_DELAYED_WORK(&host->qcom_start_err_work, mmci_qcom_start_err_work);
++
+ 	writel(MCI_IRQENABLE | variant->start_err, host->base + MMCIMASK0);
+ 
+ 	amba_set_drvdata(dev, mmc);
+@@ -2544,6 +2596,7 @@
+ 
+ 		if (variant->busy_detect)
+ 			disable_delayed_work_sync(&host->ux500_busy_timeout_work);
++		disable_delayed_work_sync(&host->qcom_start_err_work);
+ 
+ 		mmci_dma_release(host);
+ 		clk_disable_unprepare(host->clk);
+--- a/drivers/mmc/host/mmci.h
++++ b/drivers/mmc/host/mmci.h
+@@ -460,6 +460,8 @@
+ 
+ 	s32			next_cookie;
+ 	struct delayed_work	ux500_busy_timeout_work;
++	struct delayed_work	qcom_start_err_work;
++	bool			qcom_start_err;
+ };
+ 
+ #define dma_inprogress(host)	((host)->dma_in_progress)

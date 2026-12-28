@@ -1,0 +1,133 @@
+mmc: mmci: Qualcomm SDCC: wait for the card after an SDIO write.
+
+A card holds DAT0 low while it takes in a write. msm_sdcc ends an SDIO write
+only when the card is done (AUTO_PROG_DONE), and the mmc core asks drivers
+for the same through card_busy, which mmci does not have on this variant. A
+read that starts too early sees one low line and raises the start bit flag.
+If the signal does not come, end the write after 250 ms as before.
+
+--- a/drivers/mmc/host/mmci.c
++++ b/drivers/mmc/host/mmci.c
+@@ -644,6 +644,13 @@
+ 		       host->base + MMCIMASK0);
+ 	}
+ 
++	if (host->qcom_prog_wait) {
++		host->qcom_prog_wait = false;
++		cancel_delayed_work(&host->qcom_start_err_work);
++		writel(readl(host->base + MMCIMASK0) & ~MCI_QCOM_PROGDONE,
++		       host->base + MMCIMASK0);
++	}
++
+ 	host->mrq = NULL;
+ 	host->cmd = NULL;
+ 
+@@ -1425,6 +1432,21 @@
+ 		}
+ 	}
+ 
++	/* rainier: hold back the end of an SDIO write until the card is done */
++	if (host->qcom_prog_wait) {
++		if (status & MCI_QCOM_PROGDONE)
++			host->qcom_prog_done = true;
++		if (status & MCI_DATAEND) {
++			host->qcom_data_end = true;
++			if (!host->qcom_prog_done)
++				schedule_delayed_work(&host->qcom_start_err_work,
++						      msecs_to_jiffies(250));
++		}
++		status &= ~MCI_DATAEND;
++		if (host->qcom_data_end && host->qcom_prog_done)
++			status |= MCI_DATAEND;
++	}
++
+ 	/* First check for errors */
+ 	status_err = status & (host->variant->start_err |
+ 			       MCI_DATACRCFAIL | MCI_DATATIMEOUT |
+@@ -1927,7 +1949,7 @@
+ 	return host->irq_action;
+ }
+ 
+-/* rainier: a read that did not finish after a start bit flag */
++/* rainier: a read that did not finish after a start bit flag, or no end of write */
+ static void mmci_qcom_start_err_work(struct work_struct *work)
+ {
+ 	struct mmci_host *host = container_of(work, struct mmci_host,
+@@ -1940,6 +1962,11 @@
+ 		host->irq_action = IRQ_HANDLED;
+ 		mmci_data_irq(host, host->data, MCI_DATATIMEOUT);
+ 		reset = host->irq_action == IRQ_WAKE_THREAD;
++	} else if (host->qcom_prog_wait && host->qcom_data_end &&
++		   host->mrq && host->data) {
++		dev_warn_ratelimited(mmc_dev(host->mmc),
++				     "card still busy 250 ms after a write\n");
++		mmci_data_irq(host, host->data, MCI_QCOM_PROGDONE);
+ 	}
+ 	spin_unlock_irqrestore(&host->lock, flags);
+ 
+@@ -2541,6 +2568,9 @@
+ 				  ux500_busy_timeout_work);
+ 
+ 	INIT_DELAYED_WORK(&host->qcom_start_err_work, mmci_qcom_start_err_work);
++	if (variant->qcom_fifo)
++		dev_info(&dev->dev, "SDCC version 0x%08x\n",
++			 readl(host->base + MMCIQCOMVERSION));
+ 
+ 	writel(MCI_IRQENABLE | variant->start_err, host->base + MMCIMASK0);
+ 
+--- a/drivers/mmc/host/mmci.h
++++ b/drivers/mmc/host/mmci.h
+@@ -128,6 +128,10 @@
+ /* Control register extensions in the Qualcomm versions */
+ #define MCI_DPSM_QCOM_DATA_PEND	BIT(17)
+ #define MCI_DPSM_QCOM_RX_DATA_PEND BIT(20)
++#define MCI_DPSM_QCOM_AUTO_PROG_DONE BIT(19)
++/* status, clear and mask 0 */
++#define MCI_QCOM_PROGDONE	BIT(23)
++#define MMCIQCOMVERSION		0x050
+ /* Control register extensions in STM32 versions */
+ #define MCI_DPSM_STM32_MODE_BLOCK	(0 << 2)
+ #define MCI_DPSM_STM32_MODE_SDIO	(1 << 2)
+@@ -462,6 +466,9 @@
+ 	struct delayed_work	ux500_busy_timeout_work;
+ 	struct delayed_work	qcom_start_err_work;
+ 	bool			qcom_start_err;
++	bool			qcom_prog_wait;
++	bool			qcom_prog_done;
++	bool			qcom_data_end;
+ };
+ 
+ #define dma_inprogress(host)	((host)->dma_in_progress)
+--- a/drivers/mmc/host/mmci_qcom_dml.c
++++ b/drivers/mmc/host/mmci_qcom_dml.c
+@@ -7,6 +7,8 @@
+ #include <linux/of_dma.h>
+ #include <linux/bitops.h>
+ #include <linux/mmc/host.h>
++#include <linux/mmc/core.h>
++#include <linux/mmc/sdio.h>
+ #include <linux/mmc/card.h>
+ #include "mmci.h"
+ 
+@@ -191,6 +193,21 @@
+ 	if (host->data->flags & MMC_DATA_READ)
+ 		datactrl |= MCI_DPSM_QCOM_RX_DATA_PEND;
+ 
++	/*
++	 * rainier: like msm_sdcc, an SDIO write ends when the card lets go of
++	 * DAT0. The next read would take the busy line for a start bit.
++	 */
++	if (host->mrq && host->mrq->cmd->opcode == SD_IO_RW_EXTENDED &&
++	    host->data->flags & MMC_DATA_WRITE) {
++		datactrl |= MCI_DPSM_QCOM_AUTO_PROG_DONE;
++		host->qcom_prog_wait = true;
++		host->qcom_prog_done = false;
++		host->qcom_data_end = false;
++		writel(MCI_QCOM_PROGDONE, host->base + MMCICLEAR);
++		writel(readl(host->base + MMCIMASK0) | MCI_QCOM_PROGDONE,
++		       host->base + MMCIMASK0);
++	}
++
+ 	return datactrl;
+ }
+ 

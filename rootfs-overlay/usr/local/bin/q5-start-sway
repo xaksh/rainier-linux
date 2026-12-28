@@ -1,0 +1,43 @@
+#!/bin/sh
+# Sway on the Adreno 225: rainier_kms shows what msm (freedreno) draws.
+# Started by q5-desktop on tty1. docs/GPU.md
+modprobe msm; modprobe rainier_kms || exit 1
+sleep 0.5
+for c in /sys/class/drm/card[0-9]; do
+	[ -e "$c/${c##*/}-DSI-1" ] && WLR_DRM_DEVICES=/dev/dri/${c##*/}
+done
+[ -n "$WLR_DRM_DEVICES" ] || { echo "no rainier_kms display" >&2; exit 1; }
+[ -d /dev/shm ] || { mkdir /dev/shm; mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /dev/shm; }
+mkdir -p /run/udev/data /run/user/0; chmod 700 /run/user/0
+
+# Its virtual keyboard and pointer have to exist before Sway looks for inputs.
+Q5_TOUCH=uinput /usr/local/bin/q5-touchd >/run/q5-touchd.log 2>&1 &
+touchd=$!
+/usr/local/bin/q5-pwrkeyd >/run/q5-pwrkeyd.log 2>&1 &
+pwrkeyd=$!
+/usr/local/bin/q5-powerd >/run/q5-powerd.log 2>&1 &
+powerd=$!
+sleep 1
+
+# No udevd runs here, so libinput is told what each device is.  The power key
+# is left out (q5-pwrkeyd reads it), the touchscreen too (q5-touchd grabs it).
+for e in /sys/class/input/event*; do
+	case "$(cat "$e/device/name")" in
+	PMIC8XXX*|gpio-keys|"Q5 touch keys") k="E:ID_INPUT_KEY=1
+E:ID_INPUT_KEYBOARD=1";;
+	"Q5 touch pointer") k="E:ID_INPUT_MOUSE=1";;
+	*) continue;;
+	esac
+	printf 'I:1\nE:ID_INPUT=1\n%s\nG:seat\n' "$k" > "/run/udev/data/c$(cat "$e/dev")"
+done
+
+export WLR_DRM_DEVICES WLR_RENDERER=gles2 WLR_XWAYLAND=/usr/local/bin/q5-xwayland
+export XDG_RUNTIME_DIR=/run/user/0 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway
+export LIBSEAT_BACKEND=builtin LANG=C.UTF-8 LC_ALL=C.UTF-8
+# --library-path: only Sway itself gets this Mesa, not the programs it starts.
+dbus-run-session -- /lib/ld-linux-armhf.so.3 --library-path /opt/mesa-fd225/usr/local/lib \
+	/usr/bin/sway -c /etc/sway/q5.conf >/run/sway.log 2>&1
+rc=$?
+kill $touchd $pwrkeyd $powerd 2>/dev/null
+rm -f /run/q5-asleep
+exit $rc

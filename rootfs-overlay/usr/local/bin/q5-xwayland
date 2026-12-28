@@ -1,0 +1,3 @@
+#!/bin/sh
+# X programs under Sway are drawn by the CPU: glamor aborts in Mesa's a2xx compiler.
+exec /usr/bin/Xwayland -shm "$@"

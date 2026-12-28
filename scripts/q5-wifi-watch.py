@@ -69,7 +69,7 @@ log = open("/root/wifi-watch.log", "a", buffering=1)
 log.write(time.strftime("%F %T") + " start\n")
 time.sleep(2)
 good, bad, stamps = [], [], []
-last, minute, minute_bad, was_bad = counters(), 0, 0, False
+last, minute, minute_bad, was_bad, gap = counters(), 0, 0, False, None
 end = time.time() + secs
 while time.time() < end and len(stamps) < stop_bad:
     time.sleep(1)
@@ -80,6 +80,10 @@ while time.time() < end and len(stamps) < stop_bad:
     if is_bad:
         minute_bad += 1
         stamps.append(time.strftime("%T"))
+        gap = gap or (stamps[-1], got[-1] if got else now)
+    elif gap:
+        log.write("%s gap from %s, %.1f s\n" % (time.strftime("%F %T"), gap[0], got[-1] - gap[1]))
+        gap = None
     if is_bad or was_bad or minute >= 60:
         new = counters()
         r = rates(last, new)

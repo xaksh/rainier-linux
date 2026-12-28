@@ -1,0 +1,6 @@
+{
+    "file_format_version" : "1.0.0",
+    "ICD" : {
+        "library_path" : "/opt/mesa-fd225-apps/lib/libEGL_fd225.so.0"
+    }
+}

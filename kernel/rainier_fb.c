@@ -3148,7 +3148,9 @@ done:
 bool rainier_fb_scanout_off(void);
 bool rainier_fb_scanout_off(void)
 {
-	return q20fb.video_on && READ_ONCE(q20fb.blank_level) > 0;
+	/* unblank starts the timing generator before it clears blank_level */
+	return q20fb.video_on && READ_ONCE(q20fb.blank_level) > 0 &&
+	       !mdp_r(MDP_DSI_VIDEO_EN);
 }
 
 static int q20_fb_step_psleep(void)

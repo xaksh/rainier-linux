@@ -84,8 +84,9 @@ fi
 if [[ -f "'"$FWDIR"'/firmware_bcm4334.bin" ]]; then
     mkdir -p "'"$STAGE"'/usr/lib/firmware/brcm"
     cp "'"$FWDIR"'/firmware_bcm4334.bin" "'"$STAGE"'/usr/lib/firmware/brcm/brcmfmac4334-sdio.bin"
-    cp "'"$FWDIR"'/bcm_cfg_bcm4334_rainierROW_8.ini" "'"$STAGE"'/usr/lib/firmware/brcm/brcmfmac4334-sdio.txt"
-    cp "'"$FWDIR"'/bcm_cfg_bcm4334_rainierHSPA_8.ini" "'"$STAGE"'/usr/lib/firmware/brcm/brcmfmac4334-sdio.rainierHSPA.txt"
+    # BB10 itself picks the HSPA file on the SQR100-3 (/var/wlan/bcm_cfg.ini); ROW is for the LTE models
+    cp "'"$FWDIR"'/bcm_cfg_bcm4334_rainierHSPA_8.ini" "'"$STAGE"'/usr/lib/firmware/brcm/brcmfmac4334-sdio.txt"
+    cp "'"$FWDIR"'/bcm_cfg_bcm4334_rainierROW_8.ini" "'"$STAGE"'/usr/lib/firmware/brcm/brcmfmac4334-sdio.rainierROW.txt"
 fi
 
 MIB=1048576

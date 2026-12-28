@@ -57,13 +57,20 @@ the program dies. Measured: 30 frames/s, 7 ms of CPU to read a binned frame,
 about 0.3 s to change to full size and get a frame. The frames are polled, there
 is no interrupt.
 
-Two things the hand-off leaves: PLL2 was already running (the module uses it and
+Two things the hand-off leaves: PLL2 may already run (then the module uses it and
 leaves it on), and both VFE SMMU contexts had BB10's translation on (the module
 switches it off, otherwise the frame would go through stale page tables).
 
+After a `q5-kexec` restart and suspends with the crystals off PLL2 was found
+stopped. It has to be started out of reset first, then bypass off, as the 8960
+tree does (bb2droid's patch 0122). VERIFIED on 2026-12-28 in that state: bypass
+first never locked, reset first locked 54 times out of 54.
+
 ## App
 
-`tools/camera` is written in Rust and draws straight to X11, without a toolkit.
+`tools/camera` is written in Rust, without a toolkit. In Sway the GPU draws the preview
+from the raw frame (`src/gl.rs`), in i3 the CPU does and shows it through X11.
+`CAMERA_CPU=1` asks for the second way in Sway too.
 
 | | Key | Touch |
 | --- | --- | --- |

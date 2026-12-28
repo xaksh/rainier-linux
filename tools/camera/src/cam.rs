@@ -92,8 +92,10 @@ pub struct Shot {
 
 pub struct Camera {
     live: File,
+    /// the GPU draws from `raw`; `px` is then unpacked only where it is measured
+    gpu: bool,
     pub mode: &'static Mode,
-    raw: Vec<u8>,
+    pub raw: Vec<u8>,
     /// the newest frame, one sample per pixel
     pub px: Vec<u16>,
     pub exposure: Exposure,
@@ -120,7 +122,7 @@ fn report() -> String {
 }
 
 impl Camera {
-    pub fn open(front: bool) -> Result<Camera> {
+    pub fn open(front: bool, gpu: bool) -> Result<Camera> {
         if !Path::new("/sys/kernel/debug/clk").exists() {
             let _ = Command::new("mount").args(["-t", "debugfs", "debugfs", "/sys/kernel/debug"]).status();
         }
@@ -138,6 +140,7 @@ impl Camera {
         let mode = if front { &FRONT } else { &REAR_HALF };
         let mut c = Camera {
             live,
+            gpu,
             mode,
             raw: vec![],
             px: vec![],
@@ -208,11 +211,17 @@ impl Camera {
     /// The next frame, unpacked; exposure and white balance follow it.
     pub fn frame(&mut self) -> Result<()> {
         self.read()?;
-        isp::unpack(self.mode, &self.raw, &mut self.px);
         if self.wait > 0 {
             self.wait -= 1;
+            if !self.gpu {
+                isp::unpack(self.mode, &self.raw, &mut self.px, |_| true);
+            }
             return Ok(());
         }
+        let (gpu, h) = (self.gpu, self.mode.h);
+        // `light` and `balance`; the even lines in the middle are for `sharpness`
+        let measured = |y: usize| y % 8 < 2 || y % 2 == 0 && y.abs_diff(h / 2) <= h / 6 + 4;
+        isp::unpack(self.mode, &self.raw, &mut self.px, |y| !gpu || measured(y));
         self.expose()?;
         if let Some(b) = isp::balance(self.mode, &self.px) {
             let k = if self.balance_known { 0.1 } else { 1.0 };
@@ -310,7 +319,7 @@ impl Camera {
         for i in 0..3 {
             self.read()?;
             if i != 1 {
-                isp::unpack(self.mode, &self.raw, &mut self.px);
+                isp::unpack(self.mode, &self.raw, &mut self.px, |_| true);
                 tick(self);
             }
         }

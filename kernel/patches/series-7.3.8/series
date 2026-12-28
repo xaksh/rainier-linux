@@ -9,3 +9,9 @@
 09-chipidea-stop-at-shutdown.patch
 10-spm-power-collapse.patch
 11-brcmfmac-suspend-waits-for-firmware.patch
+12-mmci-qcom-reset-after-data-error.patch
+13-mmci-qcom-rx-data-pend.patch
+14-mmci-qcom-start-bit-flag.patch
+15-mmci-qcom-wait-after-sdio-write.patch
+16-brcmfmac-80211g-only.patch
+17-rainier-modules.patch

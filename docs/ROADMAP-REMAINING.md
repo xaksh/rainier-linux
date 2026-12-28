@@ -94,7 +94,7 @@ real panel driver; (c) switch the desktop to KMS.
 | GPS/GNSS | Not started | Lives in the modem (QMI LOC). Comes after the modem |
 | Camera(s) | Photos work, front and rear | `camera` app (Rust, live preview) and `kernel/rainier_cam.c`, see `docs/CAMERA.md`. Flash and V4L2 open |
 | Charging control | Charges from BB10's state | PM8921-class charger (`pm8921-charger` not in mainline). Gauge works. Need safe charge start/stop like bb2droid `q20_charge` |
-| Notification RGB LED | Not started | PM8922 LPG (`leds-qcom-lpg` supports pm8921 LPG? check), DTS node |
+| Notification RGB LED | Works (2026-12-28), charging light | `kernel/rainier_led.c`, see [LED.md](LED.md). Nothing uses it for messages yet |
 | NFC | Unknown | Identify chip (likely NXP PN544/PN547 on I2C), then `nfc` driver + DTS |
 | Proximity / hall | Unknown | Check sensors bus (GSBI12) for a proximity sensor |
 | USB OTG / host | Device mode only | ci_hdrc role switch + VBUS from PMIC; ID pin |

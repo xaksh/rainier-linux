@@ -259,3 +259,8 @@ CONFIG_RAINIER_CARD=y
 # park stub (kernel/rainier_smp.c) before the jump.
 CONFIG_KEXEC=y
 CONFIG_HOTPLUG_CPU=y
+
+# Loaded when needed: Sway (docs/GPU.md), camera (docs/CAMERA.md), light (docs/LED.md)
+CONFIG_RAINIER_KMS=m
+CONFIG_RAINIER_CAM=m
+CONFIG_RAINIER_LED=m

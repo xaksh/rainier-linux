@@ -1,0 +1,8 @@
+#!/bin/sh
+mkdir -p /root/Pictures
+F="/root/Pictures/q5-$(date +%Y%m%d-%H%M%S).png"
+if [ -n "$SWAYSOCK" ]; then
+	/usr/local/bin/q5-scanshot "$F"
+else
+	DISPLAY=:0 scrot "$F"
+fi && printf '\a'

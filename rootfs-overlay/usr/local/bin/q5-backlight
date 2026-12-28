@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+import fcntl, os, sys
+
+I2C_SLAVE = 0x0703
+import glob
+def find_gsbi2_i2c():
+    for b in sorted(glob.glob("/sys/bus/i2c/devices/i2c-*")):
+        try:
+            if "16180000.i2c" in os.path.realpath(b + "/device"):
+                return "/dev/" + os.path.basename(b)
+        except OSError:
+            pass
+    return "/dev/i2c-1"
+
+I2C_BUS = find_gsbi2_i2c()
+LM3585_ADDR = 0x31
+KBD_PATH = "/sys/class/backlight/rainier-kbd/brightness"
+STATE_FILE = "/run/q5-backlight.state"
+
+def read_lm3585_reg(fd, reg):
+    os.write(fd, bytes([reg]))
+    return os.read(fd, 1)[0]
+
+def get_lcd_raw():
+    fd = os.open(I2C_BUS, os.O_RDWR)
+    try:
+        fcntl.ioctl(fd, I2C_SLAVE, LM3585_ADDR)
+        lo = read_lm3585_reg(fd, 0x10)
+        hi = read_lm3585_reg(fd, 0x11) & 0x0f
+        return (hi << 8) | lo
+    finally:
+        os.close(fd)
+
+def set_lcd_raw(level):
+    level = max(0, min(4095, int(level)))
+    fd = os.open(I2C_BUS, os.O_RDWR)
+    try:
+        fcntl.ioctl(fd, I2C_SLAVE, LM3585_ADDR)
+        en = read_lm3585_reg(fd, 0x01)
+        if (en & 0x27) != 0x27:
+            raise RuntimeError(f"LM3585 enable reg 0x01=0x{en:02x} (refusing write)")
+        frame = bytes([0x0f, 0x00, level & 0xff, (level >> 8) & 0x0f, 0x01])
+        os.write(fd, frame)
+    finally:
+        os.close(fd)
+
+def set_kbd(val):
+    val = max(0, min(255, int(val)))
+    if os.path.exists(KBD_PATH):
+        with open(KBD_PATH, "w") as f:
+            f.write(str(val))
+
+def pct_to_lcd(pct):
+    pct = max(0, min(100, int(pct)))
+    if pct == 0:
+        return 0
+    # Logarithmic-friendly curve: 10% ~ 120, 30% ~ 300 (BB10 default), 100% ~ 2048
+    return max(20, int((pct / 100.0) ** 1.6 * 2048))
+
+def main():
+    if len(sys.argv) < 2:
+        print(f"LCD raw: {get_lcd_raw()} / 4095")
+        if os.path.exists(KBD_PATH):
+            print(f"KBD raw: {open(KBD_PATH).read().strip()} / 255")
+        print("Usage: q5-backlight {on|off|lcd <0-100>|lcd-raw <0-4095>|kbd <0-100>}")
+        return
+
+    cmd = sys.argv[1]
+    if cmd == "lcd" and len(sys.argv) >= 3:
+        set_lcd_raw(pct_to_lcd(sys.argv[2]))
+    elif cmd == "lcd-raw" and len(sys.argv) >= 3:
+        set_lcd_raw(int(sys.argv[2]))
+    elif cmd == "kbd" and len(sys.argv) >= 3:
+        pct = max(0, min(100, int(sys.argv[2])))
+        set_kbd((pct * 255) // 100)
+    elif cmd == "off":
+        cur = get_lcd_raw()
+        if cur > 0:
+            with open(STATE_FILE, "w") as f:
+                f.write(str(cur))
+        set_lcd_raw(0)
+        set_kbd(0)
+    elif cmd == "on":
+        level = 300
+        if os.path.exists(STATE_FILE):
+            try:
+                level = max(60, int(open(STATE_FILE).read().strip()))
+            except Exception:
+                pass
+        set_lcd_raw(level)
+        set_kbd(255)
+    else:
+        print("Unknown command:", cmd)
+        sys.exit(1)
+
+if __name__ == "__main__":
+    main()

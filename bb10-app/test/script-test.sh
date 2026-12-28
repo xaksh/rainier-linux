@@ -34,6 +34,12 @@ X
 #!/bin/sh
 echo "\${1#!}" >> $F/state/trusted
 X
+    printf '#!/bin/sh\necho "${BOARD:-MSM8960_V3.2.1.1_F_R094_Rev:14}"\n' > "$F/bin/uname"
+    mkdir -p "$F/root/lib/firmware/bcm" "$F/root/lib/firmware/bluetooth" "$F/root/var/wlan" "$F/root/base/lib"
+    echo fw > "$F/root/lib/firmware/bcm/firmware_bcm4334.bin"
+    echo hspa > "$F/root/lib/firmware/bcm/hspa.ini"; ln -s ../../lib/firmware/bcm/hspa.ini "$F/root/var/wlan/bcm_cfg.ini"
+    echo bt > "$F/root/lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd"
+    echo cam > "$F/root/base/lib/libOsprey_VB6955_5M_Bayer.so"
     for t in pmem-object tzwdt-state handoff-loader; do
         cat > "$F/app/$t" <<X
 #!/bin/sh
@@ -67,7 +73,7 @@ feed() { # what the app sends: the script, the start line, and the answer once R
     [ -z "$2" ] || echo "$2"
 }
 shell() {
-    env Q5_BIN="$F/bin" Q5_DIR="$F/diag/rainier-" Q5_CARD="$F/card" Q5_SD="$F/sd0" Q5_PT="$F/bin/pathtrust" \
+    env Q5_ROOT="$F/root" Q5_BIN="$F/bin" Q5_DIR="$F/diag/rainier-" Q5_CARD="$F/card" Q5_SD="$F/sd0" Q5_PT="$F/bin/pathtrust" \
         Q5_SLEEP="$F/bin/sleep" timeout 40 "$KSH"
 }
 run() { : > "$R/out"; feed "$1" "${2:-}" 2>/dev/null | shell > "$R/out" 2>&1; }   # mode, answer to READY
@@ -78,7 +84,14 @@ setup; run check
 [ ! -e "$F/state/bad" ]; ok $? "every tool is registered before its first start"
 [ -s "$F/card/linux/last-start.log" ]; ok $? "a log is left on the card"
 [ -z "$(ls -A "$F/diag")" ]; ok $? "and nothing in RAM"
-! grep -v "^#" "$R/s.sh" | grep -qE "/tmp|/var|mkdir"; ok $? "no folder on the internal storage is used"
+! grep -v "^#" "$R/s.sh" | grep -v "q5_own_file wifi.txt /var/wlan/bcm_cfg.ini" | grep -qE "/tmp|/var|mkdir"; ok $? "no folder on the internal storage is used"
+
+[ "$(cd "$F/card/linux"; cat bb10-wifi.bin bb10-wifi.txt bb10-bluetooth.hcd bb10-camera.so | tr '\n' ' ')" = "fw hspa bt cam " ]; ok $? "the phone's own files are on the card, with the settings BB10 chose"
+run check; { ! has 'copied' && ! has 'WARN'; }; ok $? "and are not copied again"
+setup; export_seq "MATCH 400.0"; rm -r "$F/root"; run check
+{ has 'WARN BB10 has no wifi.bin' && has 'Q5|CHECKED'; }; ok $? "missing files do not stop the start"
+setup; BOARD=MSM8960_V3.2.1.1_F_R085_Rev:09 run go fire
+{ has 'Q5|FAIL|This phone is not a Q5 SQR100-3' && [ ! -e "$F/state/calls" ] && [ ! -e "$F/card/linux/bb10-wifi.bin" ]; }; ok $? "another model is refused before anything happens"
 
 setup; export_seq "MATCH 400.0"; run go fire
 { has 'Q5|FIRE' && grep '^handoff-loader' "$F/state/calls" | tail -1 | grep -q -- "--min-left-s 60" && [ "$(grep '^handoff-loader' "$F/state/calls" | grep -vc -- --check)" = 1 ]; }; ok $? "go fires once, after the word fire"

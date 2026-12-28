@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+import fcntl, os, re, struct, sys, time
+
+def find_vib():
+    name = ""
+    with open("/proc/bus/input/devices") as f:
+        for line in f:
+            if line.startswith("N: Name="):
+                name = line.strip()
+            elif line.startswith("H: Handlers=") and "pm8xxx_vib" in name:
+                m = re.search(r"event\d+", line)
+                if m:
+                    return "/dev/input/" + m.group(0)
+    return None
+
+dev = find_vib()
+if not dev:
+    sys.exit(0)
+ms = int(sys.argv[1]) if len(sys.argv) > 1 else 150
+strength = int(sys.argv[2]) if len(sys.argv) > 2 else 0xffff
+ms = max(20, min(2000, ms))
+strength = max(0x1000, min(0xffff, strength))
+
+fd = os.open(dev, os.O_RDWR)
+try:
+    buf = bytearray(44)
+    # struct ff_effect (32-bit ARM): union u starts at offset 16 (2-byte pad at 14)
+    struct.pack_into("<HhHHHHH", buf, 0, 0x50, -1, 0, 0, 0, ms, 0)
+    struct.pack_into("<HH", buf, 16, strength, strength)
+    fcntl.ioctl(fd, 0x402c4580, buf)
+    eff_id = struct.unpack_from("<h", buf, 2)[0]
+    os.write(fd, struct.pack("<llHHi", 0, 0, 0x15, eff_id, 1))
+    time.sleep(ms / 1000.0 + 0.05)
+finally:
+    os.close(fd)

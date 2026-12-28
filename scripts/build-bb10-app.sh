@@ -64,6 +64,7 @@ llvm-readelf -d -l /w/stage/start-linux-app | grep -E "NEEDED|interpreter"
 chown -R '"$(id -u):$(id -g)"' /w
 '
 cp "$W/src/start-linux.sh" "$W/src/FONT-LICENSE.txt" "$W/stage/"
+for f in NOTICE LICENSE-Apache-2.0.txt; do sed 's/\r$//' "$APP/$f" > "$W/stage/${f%.txt}.txt"; done
 cp "$TOOLS"/{pmem-object,tzwdt-state,handoff-loader} "$W/stage/"
 python3 "$W/src/make-bar.py" "$W/src/bar-descriptor.xml" "$W/stage" "$W/start-linux.bar" --date "$(date +%F)"
 cp "$W/start-linux.bar" "$TOOLS/start-linux.bar"

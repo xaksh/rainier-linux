@@ -1,0 +1,14 @@
+#!/bin/bash
+LOCK=/tmp/q5-ws.lock
+NOW=$(date +%s%3N)
+LAST=$(cat "$LOCK" 2>/dev/null || echo 0)
+[ $((NOW - LAST)) -lt 500 ] && exit 0
+echo "$NOW" > "$LOCK"
+
+NEXT=$(DISPLAY=:0 i3-msg -t get_workspaces | python3 -c '
+import json, sys
+ws = json.load(sys.stdin)
+nums = [w.get("num", 0) for w in ws if isinstance(w.get("num"), int) and w.get("num") > 0]
+print((max(nums) + 1) if nums else 1)
+')
+DISPLAY=:0 i3-msg "workspace number $NEXT" >/dev/null

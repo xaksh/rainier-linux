@@ -5,7 +5,7 @@
   <name>Start Linux</name>
   <description>Starts Linux from the microSD card without a computer.</description>
   <versionNumber>1.0.0</versionNumber>
-  <buildId>4</buildId>
+  <buildId>5</buildId>
   <author>rainier-linux</author>
   <platformArchitecture>armle-v7</platformArchitecture>
   <initialWindow><systemChrome>none</systemChrome></initialWindow>
@@ -17,5 +17,7 @@
   <asset path="tzwdt-state" type="Qnx/Elf">tzwdt-state</asset>
   <asset path="handoff-loader" type="Qnx/Elf">handoff-loader</asset>
   <asset path="FONT-LICENSE.txt">FONT-LICENSE.txt</asset>
+  <asset path="NOTICE.txt">NOTICE.txt</asset>
+  <asset path="LICENSE-Apache-2.0.txt">LICENSE-Apache-2.0.txt</asset>
   <permission system="true">run_native</permission>
 </qnx>

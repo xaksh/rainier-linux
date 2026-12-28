@@ -1,0 +1,43 @@
+#!/bin/bash
+cat <<'HLP'
+  BlackBerry Q5 (Rainier) Linux Shortcuts
+  =======================================
+  Right aA + key   : Ctrl + key (c=Ctrl+C, d=Ctrl+D)
+  Left aA + key    : Shift + key
+  SYM + Backspace  : Escape
+  SYM + Space      : Tab
+  SYM + W/E/R...   : Numbers 1-9 (0 has own key)
+
+  Vol+ / Vol-      : Up / Down arrow
+  Left aA + Vol+/Vol-  : Page Up / Page Down scroll
+  Middle           : Open new workspace
+  Alt + Middle     : Close current workspace
+
+  Swipe Left/Right : Fast cursor Left / Right
+  Swipe Up/Down    : Scroll Up / Down
+  Quick Tap        : Click (e.g. top workspace bar)
+
+  Power (short)    : Screen + keyboard sleep/wake
+  Power (hold 3s)  : Clean reboot to BB10
+
+  play NAME        : Play music from ~/Music
+  rec / play       : Record / play it back
+  radio            : Internet radio stations
+  radio jazz       : Listen (radio stop ends it)
+  vol 60           : Volume, 0 to 100
+
+  camera           : Camera app (space = photo)
+  photo            : One photo from the terminal
+  photo front      : Front camera; saved in ~/Pictures
+
+  q5-wifi          : Add a Wi-Fi network
+  q5-desktop       : Choose the desktop, sway or i3
+
+  Alt + Enter      : New terminal
+  Alt + Space      : App launcher (rofi)
+  Alt + p          : Screenshot (/root/Pictures)
+  Alt + q          : Close active window
+  Alt + s          : This help sheet
+HLP
+echo ""
+read -n 1 -s -r -p "  Press any key to close..."

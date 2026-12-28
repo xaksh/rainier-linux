@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+import os, re
+
+text = open("/proc/bus/input/devices").read()
+mapping = {
+    "PMIC8XXX keypad": "q5-keypad",
+    "Synaptics TM2425": "q5-touch",
+    "gpio-keys": "q5-sidekeys",
+    "pmic8xxx_pwrkey": "q5-pwrkey",
+    "pm8xxx_vib": "q5-vibe",
+}
+for block in text.split("\n\n"):
+    m_name = re.search(r'^N: Name="([^"]+)"', block, re.M)
+    m_ev = re.search(r'\b(event\d+)\b', block)
+    if not m_name or not m_ev:
+        continue
+    name, ev = m_name.group(1), m_ev.group(1)
+    for key, link in mapping.items():
+        if key in name:
+            dst = f"/dev/input/{link}"
+            try:
+                os.unlink(dst)
+            except FileNotFoundError:
+                pass
+            os.symlink(ev, dst)

@@ -20,7 +20,8 @@
 # Until Q5|FIRE nothing has happened that BB10 would notice, apart from two small
 # memory reservations that last until the next restart.
 #
-# Writes: files /dev/shmem/rainier-* (RAM) and linux/last-start.log on the microSD card.
+# Writes: files /dev/shmem/rainier-* (RAM), and linux/last-start.log and linux/bb10-* on
+# the microSD card.
 # Never writes to the internal storage. /tmp must not be used: a folder made below it
 # lands on /dev/emmc/user0 (VERIFIED on the Q5, df -n). /dev/shmem has no folders, and
 # BB10 runs no programs from it, so the tools run from the app's own folder.
@@ -85,6 +86,34 @@ q5_watchdog() {
 	q5_fail "The watchdog timing did not line up after three tries. Try again."
 }
 
+# This phone's own Wi-Fi, Bluetooth and camera files, from BB10 to linux/bb10-* on the
+# card. They belong to BlackBerry, Broadcom and ST and may not be passed on, so the Linux
+# image comes without them and each phone supplies its own. Linux works without them,
+# only those parts do not: nothing here stops the start.
+q5_own_file() { # <name on the card> <where BB10 may have it...>
+	of_to=$CARD/linux/bb10-$1; of_name=$1; shift
+	for of_from in "$@"; do
+		[ -s "$ROOT$of_from" ] || continue
+		of_sum=$(cksum < "$ROOT$of_from")
+		[ -s "$of_to" ] && [ "$(cksum < "$of_to")" = "$of_sum" ] && return 0
+		if cp "$ROOT$of_from" "$of_to" 2>/dev/null && [ "$(cksum < "$of_to")" = "$of_sum" ]; then
+			q5_emit "  copied $of_name from BB10"
+		else
+			rm -f "$of_to" 2>/dev/null
+			q5_emit "  WARN could not copy $of_name to the card"
+		fi
+		return 0
+	done
+	q5_emit "  WARN BB10 has no $of_name file"
+}
+q5_own_files() {
+	q5_own_file wifi.bin /lib/firmware/bcm/firmware_bcm4334.bin /base/lib/firmware/bcm/firmware_bcm4334.bin
+	# BB10's link to the settings for this model
+	q5_own_file wifi.txt /var/wlan/bcm_cfg.ini
+	q5_own_file bluetooth.hcd /lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd /base/lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd
+	q5_own_file camera.so /base/lib/libOsprey_VB6955_5M_Bayer.so /lib/libOsprey_VB6955_5M_Bayer.so
+}
+
 q5_loader() { # <output file> <extra arguments...>
 	ql_out=$1; shift
 	ql_try=1
@@ -115,6 +144,7 @@ q5_main() {
 	PT=${Q5_PT:-/proc/boot/pathtrust}
 	SLEEP=${Q5_SLEEP:-/usr/bin/sleep}
 	PROC=${Q5_PROC:-/proc}
+	ROOT=${Q5_ROOT:-}
 	BUNDLE=$CARD/linux/rainier-boot.bundle
 	# a closed pipe (cancel) must end in q5_emit's exit, so that the RAM is freed
 	trap '' PIPE
@@ -123,11 +153,20 @@ q5_main() {
 	case $MODE in check | go) ;; *) q5_fail "Unknown mode." ;; esac
 	[ "$(ls -ldn $PROC/$$/as 2>/dev/null | awk '{ print $3 }')" = 0 ] || q5_fail "No root access. Is AutoRoot still active?"
 
+	# The memory map in the tools and the kernel was measured on this board only (the
+	# SQR100-3). The tools check BB10's version themselves (10.3.3.3216).
+	q5_board=$(uname -m 2>/dev/null)
+	case $q5_board in
+	MSM8960*_R094_*) ;;
+	*) q5_fail "This phone is not a Q5 SQR100-3 (board: ${q5_board:-unknown}). Linux was only tested on that model." ;;
+	esac
+
 	q5_step 1
 	[ -d "$CARD" ] || q5_fail "No microSD card found."
 	[ -s "$BUNDLE" ] || q5_fail "The card has no Linux kernel (linux/rainier-boot.bundle)."
 	LOG=$CARD/linux/last-start.log
 	{ rm -f "$LOG"; date > "$LOG"; } 2>/dev/null || LOG=
+	q5_own_files
 
 	q5_step 2
 	q5_clean

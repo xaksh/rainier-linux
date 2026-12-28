@@ -4,8 +4,8 @@
 on the phone, with a kernel stored on the microSD card, so no computer is needed.
 **Check only** does everything except the jump.
 
-> **Status 2026-12-25: works.** Build 4 started Linux on the Q5 from the app, with
-> kernel #13 from the microSD card and temporary files only in RAM.
+> **Status 2026-12-28: works.** Build 5 started Linux on the Q5 from the app, with
+> the release kernel #35 from the microSD card and temporary files only in RAM.
 
 ## Install
 
@@ -41,6 +41,16 @@ installer. The script writes to RAM and to `linux/last-start.log` on the card.
 The card is writable by any BB10 app with access to shared files, so such an app
 could replace the kernel. On this rooted phone it could also use `__root` itself.
 
+## Files of this phone's BB10
+
+Linux needs the Wi-Fi firmware and settings, the Bluetooth firmware and the library with the
+rear camera's patch from BB10. They may not be passed on, so no release has them. Since build 5
+the app copies them from the phone it runs on to `linux/bb10-*` on the card, once, also with
+**Check only**. `q5-card-setup` in Linux puts them in place at the next start. A file that is
+not found does not stop the start; that part then does not work in Linux.
+
+Build 5 also stops on any phone that is not an MSM8960 Q5 board `R094` (the SQR100-3).
+
 ## `/tmp` is not RAM
 
 VERIFIED on the Q5, 2026-12-25: after a start of BB10 `/tmp` is a link to `/dev/shmem`,
@@ -68,4 +78,7 @@ this date. So nothing here uses `/tmp` on BB10 any more:
   USB within about 20 s, with both cores and its first watchdog pet done.
 - VERIFIED on the Q5: a check that waited 280 s for the pet ran to its end with the app
   in front the whole time.
+- VERIFIED on the Q5, 2026-12-28 (build 5, installed with the release's `install-app.bat`): the app
+  copied all four files, byte for byte the ones Linux used before, and started kernel #35.
+- VERIFIED on the PC only: the app stops on another model.
 - UNKNOWN: a wait of the full eight minutes.

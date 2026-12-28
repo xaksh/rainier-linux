@@ -1,0 +1,38 @@
+#!/bin/sh
+set_all() {
+    gov="$1"
+    maxf="$2"
+    for p in /sys/devices/system/cpu/cpufreq/policy*; do
+        [ -d "$p" ] || continue
+        echo "$gov" > "$p/scaling_governor" 2>/dev/null || true
+        echo "$maxf" > "$p/scaling_max_freq" 2>/dev/null || true
+    done
+}
+
+case "${1:-status}" in
+    low|battery|384)
+        echo "low" > /run/q5-cpu-override
+        set_all powersave 384000
+        echo "CPU pinned to 384 MHz (powersave)"
+        ;;
+    max|perf|1242)
+        echo "max" > /run/q5-cpu-override
+        set_all performance 1242000
+        echo "CPU pinned to 1242 MHz (performance)"
+        ;;
+    auto)
+        rm -f /run/q5-cpu-override
+        set_all schedutil 1242000
+        echo "CPU set to auto (AC=schedutil 384-1242 MHz, BAT=384 MHz)"
+        ;;
+    status|*)
+        for p in /sys/devices/system/cpu/cpufreq/policy*; do
+            [ -d "$p" ] || continue
+            printf "%s: gov=%s cur=%s kHz max=%s kHz\n" \
+                "$(basename "$p")" \
+                "$(cat "$p/scaling_governor")" \
+                "$(cat "$p/scaling_cur_freq")" \
+                "$(cat "$p/scaling_max_freq")"
+        done
+        ;;
+esac

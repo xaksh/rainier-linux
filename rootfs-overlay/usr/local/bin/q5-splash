@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""
+Rainier-Linux 720x720 graphical /dev/fb0 boot splash (5 seconds + animated cyan bar + haptic buzz).
+"""
+import mmap, os, subprocess, sys, time
+
+RAW_PATH = "/usr/local/share/q5-splash.raw"
+FB_PATH = "/dev/fb0"
+W, H, BPP = 720, 720, 4
+STRIDE = W * BPP
+FB_SIZE = H * STRIDE
+
+def main():
+    if not os.path.exists(RAW_PATH) or not os.path.exists(FB_PATH):
+        return
+    try:
+        with open("/dev/tty1", "wb") as t:
+            t.write(b"\x1b[?25l\x1b[2J\x1b[H")
+    except OSError:
+        pass
+
+    raw = open(RAW_PATH, "rb").read()
+    if len(raw) != FB_SIZE:
+        return
+
+    fd = os.open(FB_PATH, os.O_RDWR)
+    try:
+        fb = mmap.mmap(fd, FB_SIZE, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+        fb[:FB_SIZE] = raw
+
+        # Subtle dark track + glowing cyan progress bar at bottom (y=678..683, x=160..560)
+        x0, x1 = 160, 560
+        y0, y1 = 678, 684
+        track_px = bytes([0x28, 0x22, 0x1a, 0xff])  # subtle dark slate (BGRA)
+        bar_px = bytes([0xf0, 0xe8, 0x20, 0xff])    # glowing cyan (BGRA)
+
+        # Draw empty track
+        track_row = track_px * (x1 - x0)
+        for y in range(y0, y1):
+            off = y * STRIDE + x0 * BPP
+            fb[off:off + len(track_row)] = track_row
+
+        # Animate smoothly over 5.0 seconds (50 steps x 0.1s)
+        steps = 50
+        width = x1 - x0
+        for i in range(1, steps + 1):
+            w = (width * i) // steps
+            if w > 0:
+                row = bar_px * w
+                for y in range(y0, y1):
+                    off = y * STRIDE + x0 * BPP
+                    fb[off:off + len(row)] = row
+            time.sleep(0.1)
+
+        fb.close()
+    finally:
+        os.close(fd)
+
+    subprocess.Popen(["/usr/local/bin/q5-vibe", "80", "65535"],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+if __name__ == "__main__":
+    main()

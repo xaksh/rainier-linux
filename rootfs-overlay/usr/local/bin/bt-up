@@ -1,0 +1,38 @@
+#!/bin/sh
+# Bring up BCM4334 Bluetooth on GSBI6 (serial0-0) after rootfs /lib/firmware is mounted.
+DRV="/sys/bus/serial/drivers/hci_uart_bcm"
+DEV="serial0-0"
+
+if [ -d "$DRV" ] && [ -e "/sys/bus/serial/devices/$DEV" ]; then
+    # Rebind so BCM4334B0.hcd firmware loads now that rootfs is mounted
+    if [ -e "$DRV/$DEV" ]; then
+        echo "$DEV" > "$DRV/unbind" 2>/dev/null || true
+        sleep 1
+    fi
+    echo "$DEV" > "$DRV/bind" 2>/dev/null || true
+fi
+
+# Wait up to 8s for hci0
+i=0
+while [ $i -lt 16 ]; do
+    if [ -d /sys/class/bluetooth/hci0 ]; then
+        break
+    fi
+    sleep 0.5
+    i=$((i + 1))
+done
+
+if [ -d /sys/class/bluetooth/hci0 ]; then
+    hciconfig hci0 up 2>/dev/null || true
+    # Ensure dbus + bluetoothd are running for bluetoothctl
+    if ! pgrep -x dbus-daemon >/dev/null 2>&1; then
+        mkdir -p /run/dbus
+        dbus-daemon --system --fork 2>/dev/null || true
+    fi
+    if ! pgrep -x bluetoothd >/dev/null 2>&1; then
+        /usr/libexec/bluetooth/bluetoothd --compat &
+    fi
+    echo "bt-up: hci0 ready"
+else
+    echo "bt-up: hci0 did not appear"
+fi

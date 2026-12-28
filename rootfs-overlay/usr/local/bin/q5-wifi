@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Add a Wi-Fi network: q5-wifi
+
+Asks for the name and the password, saves the network and connects.
+q5-wifi --file FILE takes the name from line 1 and the password from line 2
+(no second line for an open network) and only saves.
+"""
+import getpass, os, subprocess, sys, time
+
+CONF = "/etc/wpa_supplicant/wpa_supplicant.conf"
+
+def block(name, password):
+    raw = name.encode()
+    if not 1 <= len(raw) <= 32:
+        raise SystemExit("q5-wifi: a network name has 1 to 32 characters")
+    ssid = "\tssid=%s\n" % raw.hex()     # hex: no quoting to get wrong
+    if not password:
+        return ssid, "network={\n" + ssid + "\tkey_mgmt=NONE\n}\n"
+    if not (8 <= len(password) <= 63 and all(32 <= ord(c) < 127 for c in password)):
+        raise SystemExit("q5-wifi: a Wi-Fi password has 8 to 63 characters")
+    import hashlib
+    psk = hashlib.pbkdf2_hmac("sha1", password.encode(), raw, 4096, 32).hex()
+    return ssid, "network={\n" + ssid + "\tpsk=%s\n}\n" % psk
+
+def save(name, password):
+    ssid, new = block(name, password)
+    try:
+        old = open(CONF).read()
+    except OSError:
+        old = "ctrl_interface=/run/wpa_supplicant\nupdate_config=1\n"
+    parts = old.split("network={")
+    keep = parts[0] + "".join("network={" + p for p in parts[1:] if ssid not in p)
+    with open(os.open(CONF + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(keep.rstrip("\n") + "\n" + new)
+    os.replace(CONF + ".new", CONF)
+    print("q5-wifi: saved")
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--file":
+        lines = open(sys.argv[2], encoding="utf-8").read().split("\n") + [""]
+        save(lines[0], lines[1])
+        return
+    if len(sys.argv) != 1:
+        raise SystemExit(__doc__.strip())
+    try:
+        save(input("Network name: "), getpass.getpass("Password (not shown): "))
+    except (EOFError, KeyboardInterrupt):
+        raise SystemExit("")
+    subprocess.run(["pkill", "-x", "wpa_supplicant"])
+    if not os.path.exists("/sys/class/net/wlan0"):
+        raise SystemExit("There is no Wi-Fi device: the Wi-Fi files from BB10 are missing (/run/q5-card-setup.log).")
+    print("Connecting, this can take a minute ...")
+    with open("/run/wifi-up.log", "w") as log:
+        subprocess.Popen(["wifi-up"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    for _ in range(60):
+        time.sleep(1)
+        out = subprocess.run(["ip", "-4", "-br", "addr", "show", "wlan0"], capture_output=True, text=True).stdout.split()
+        out = [a for a in out[2:] if not a.startswith("169.254.")]
+        if out:
+            print("Connected, address " + out[0])
+            return
+    print("No connection yet. Check name and password, then run q5-wifi again.")
+
+main()

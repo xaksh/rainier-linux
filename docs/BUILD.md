@@ -82,3 +82,25 @@ apt-get install -y \
 ```
 
 If you expand `p2` to fill a 64 GB card, run `resize2fs /dev/mmcblk0p2` live from Linux.
+
+## Release files
+
+`scripts/build-release.sh` makes everything that is published, from a copy of the repository on a
+neutral path. Its head lists what it needs. A normal build has your user and computer name in the
+kernel, and `scripts/build-debian-rootfs.sh` puts your own SSH keys and BB10's Wi-Fi files into the
+image: never publish those.
+
+```bash
+export XDG_CACHE_HOME=/var/tmp/rainier-release/cache
+for step in kernel app system pack; do bash scripts/build-release.sh $step v0.1; done
+python3 scripts/check-release.py words.txt /var/tmp/rainier-release/out/*.zip
+```
+
+VERIFIED for v0.1 (2026-12-28): the card image in QEMU (`vexpress-a9`): it grows to the card, takes
+`wifi.txt` and `authorized_keys`, and lets nobody in without a key. On the Q5 the same system ran from
+an image file on the card, with the same kernel source: both desktops, Wi-Fi, SSH, apt, both cameras;
+sound and Bluetooth start. Not tested: a blank card written with the image and started in the phone.
+
+`words.txt` is a list of your own, one per line: names, addresses, networks, serial numbers. Keep it
+out of Git. The check opens the zips, the app, the card image and the kernel, and also looks for keys,
+home folders and BB10's files.

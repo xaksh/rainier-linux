@@ -1,0 +1,72 @@
+# BlackBerry Q5 (Rainier) 720x720 i3 config
+# Uses Left Alt (Q5 'alt' key) as $mod
+set $mod Mod1
+
+font pango:JetBrains Mono 10
+
+# Window borders (minimal for 720x720)
+default_border pixel 2
+default_floating_border pixel 2
+hide_edge_borders smart
+
+# Colors
+client.focused          #58a6ff #1f6feb #ffffff #58a6ff #58a6ff
+client.unfocused        #30363d #161b22 #8b949e #30363d #30363d
+
+# Launch terminal & app runner
+bindsym $mod+Return exec env LANG=C.UTF-8 LC_ALL=C.UTF-8 xfce4-terminal --disable-server
+bindsym $mod+space exec rofi -show run -font "DejaVu Sans Mono 12"
+bindsym $mod+s exec /usr/local/bin/q5-help
+
+# Kill focused window
+bindsym $mod+q kill
+
+# Vim-style navigation (Q5 has no arrow keys)
+bindsym $mod+h focus left
+bindsym $mod+j focus down
+bindsym $mod+k focus up
+bindsym $mod+l focus right
+
+bindsym $mod+Shift+h move left
+bindsym $mod+Shift+j move down
+bindsym $mod+Shift+k move up
+bindsym $mod+Shift+l move right
+
+# Layout controls
+bindsym $mod+v split v
+bindsym $mod+b split h
+bindsym $mod+f fullscreen toggle
+bindsym $mod+w layout tabbed
+bindsym $mod+e layout toggle split
+
+# Workspaces (Q5 has 0 on keypad; use a/s/d/f or 0)
+bindsym $mod+0 workspace 1
+bindsym $mod+Shift+r restart
+bindsym $mod+Shift+e exit
+
+# Top status bar
+bar {
+    position top
+    status_command /usr/local/bin/q5-status
+    font pango:JetBrains Mono 9
+    colors {
+        background #0d1117
+        statusline #e6edf3
+        separator  #30363d
+        focused_workspace  #58a6ff #1f6feb #ffffff
+        inactive_workspace #30363d #161b22 #8b949e
+    }
+}
+
+# Auto-start terminal so desktop is immediately ready
+exec --no-startup-id xfce4-terminal --disable-server
+
+# Screenshot (Alt + p -> /root/Pictures/q5-*.png)
+bindsym $mod+p exec --no-startup-id /usr/local/bin/q5-shot
+
+# Q5 Physical Side Buttons (Vol+/Vol- = native Up/Down; SYM+Vol+/Vol- = page scroll)
+bindsym --release XF86AudioMute exec --no-startup-id /usr/local/bin/q5-ws-new
+bindsym --release $mod+XF86AudioMute exec --no-startup-id /usr/local/bin/q5-ws-close
+bindcode Shift+123 exec --no-startup-id xdotool mousemove 360 360 click --clearmodifiers --repeat 6 --delay 10 4
+bindcode Shift+122 exec --no-startup-id xdotool mousemove 360 360 click --clearmodifiers --repeat 6 --delay 10 5
+exec_always --no-startup-id sh -c "sleep 1; setxkbmap -symbols pc+q5"

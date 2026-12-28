@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+import os, subprocess, sys, time
+
+BAT = "/sys/class/power_supply/max170xx_battery"
+
+def rd(p, default=None):
+    try:
+        return open(p).read().strip()
+    except OSError:
+        return default
+
+def snapshot():
+    cap = int(rd(f"{BAT}/capacity", "0"))
+    v_uv = int(rd(f"{BAT}/voltage_now", "0"))
+    i_ua = int(rd(f"{BAT}/current_now", "0"))
+    i_avg = int(rd(f"{BAT}/current_avg", "0"))
+    ch_now = int(rd(f"{BAT}/charge_now", "0")) / 1000.0
+    ch_full = int(rd(f"{BAT}/charge_full", "1")) / 1000.0
+    ch_des = int(rd(f"{BAT}/charge_full_design", "2205000")) / 1000.0
+    temp = int(rd(f"{BAT}/temp", "0")) / 10.0
+
+    v = v_uv / 1e6
+    ma = i_ua / 1000.0
+    ma_avg = i_avg / 1000.0
+    mw = v * ma
+    mw_avg = v * ma_avg
+
+    usb = rd("/sys/class/udc/ci_hdrc.0/state", "not attached")
+    if i_ua > 15000:
+        state = "CHARGING (AC/USB)"
+    elif usb != "not attached" and i_ua > -15000:
+        state = "ON USB (FULL/TRICKLE)"
+    else:
+        state = "DISCHARGING (BATTERY)"
+
+    f0 = int(rd("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq", "0")) // 1000
+    f1 = int(rd("/sys/devices/system/cpu/cpu1/cpufreq/scaling_cur_freq", "0")) // 1000
+    gov = rd("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "?")
+    v0 = int(rd("/sys/class/regulator/regulator.1/microvolts", "0")) // 1000
+    v1 = int(rd("/sys/class/regulator/regulator.2/microvolts", "0")) // 1000
+    kbd = rd("/sys/class/backlight/rainier-kbd/brightness", "?")
+    lcd = "?"
+    try:
+        for line in subprocess.check_output(["/usr/local/bin/q5-backlight"], stderr=subprocess.DEVNULL, text=True).splitlines():
+            if line.startswith("LCD raw:"):
+                lcd = line.split(":", 1)[1].strip()
+    except Exception:
+        pass
+    bt = "DOWN"
+    try:
+        out = subprocess.check_output(["hciconfig", "hci0"], stderr=subprocess.DEVNULL, text=True)
+        if "UP RUNNING" in out:
+            bt = "UP"
+    except Exception:
+        pass
+
+    print(f"State:        {state}")
+    print(f"Battery:      {cap}%  ({ch_now:.0f} / {ch_full:.0f} mAh, design {ch_des:.0f} mAh = {100*ch_full/ch_des:.0f}% health)")
+    print(f"Voltage:      {v:.3f} V  |  Temp: {temp:.1f} C")
+    print(f"Current:      {ma:+.1f} mA  (avg {ma_avg:+.1f} mA)")
+    print(f"Power:        {mw:+.0f} mW  (avg {mw_avg:+.0f} mW)")
+    print(f"CPU / SAW2:   cpu0={f0} MHz @ {v0} mV  |  cpu1={f1} MHz @ {v1} mV  ({gov})")
+    print(f"Peripherals:  LCD={lcd}  |  KBD={kbd}/255  |  BT={bt}")
+    if ma < -5:
+        hrs_rem = ch_now / abs(ma)
+        hrs_full = ch_full / abs(ma)
+        pct_hr = 100.0 * abs(ma) / ch_full
+        print(f"Drain rate:   {pct_hr:.1f}% / hour  ({abs(mw)/1000:.2f} W)")
+        print(f"Est runtime:  {hrs_rem:.1f} hours remaining (from {cap}%)  |  {hrs_full:.1f} h full-to-empty")
+    elif ma > 5:
+        hrs_chg = max(0.0, ch_full - ch_now) / ma
+        print(f"Charge rate:  +{100.0*ma/ch_full:.1f}% / hour  (~{hrs_chg:.1f} h to full)")
+
+if "-w" in sys.argv:
+    try:
+        while True:
+            os.system("clear")
+            snapshot()
+            time.sleep(2)
+    except KeyboardInterrupt:
+        pass
+else:
+    snapshot()

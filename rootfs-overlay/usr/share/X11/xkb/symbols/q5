@@ -1,0 +1,59 @@
+default partial alphanumeric_keys modifier_keys
+xkb_symbols "basic" {
+    include "us(basic)"
+    include "level3(ralt_switch)"
+    name[Group1] = "BlackBerry Q5 (Rainier)";
+
+    // Physical Right aA = keycode 50 (<LFSH>) -> Shift_L
+    // Physical Left aA  = keycode 62 (<RTSH>) -> Control_L
+    replace key <LFSH> { [ Shift_L ] };
+    replace key <RTSH> { [ Control_L ] };
+
+    key.type[Group1] = "FOUR_LEVEL";
+
+    // Core control keys (SYM = ISO_Level3_Shift -> levels 3 & 4)
+    key <BKSP> { [ BackSpace, BackSpace, Escape, Escape ] };
+    key <SPCE> { [ space, space, Tab, Tab ] };
+    key <AE10> { [ 0, parenright, equal, asciitilde ] };
+    key <AE04> { [ dollar, percent, asciicircum, dollar ] };
+
+    // Row 1: Q W E R T Y U I O P
+    key <AD01> { [ q, Q, numbersign, numbersign ] };
+    key <AD02> { [ w, W, 1, exclam ] };
+    key <AD03> { [ e, E, 2, at ] };
+    key <AD04> { [ r, R, 3, numbersign ] };
+    key <AD05> { [ t, T, parenleft, bracketleft ] };
+    key <AD06> { [ y, Y, parenright, bracketright ] };
+    key <AD07> { [ u, U, underscore, equal ] };
+    key <AD08> { [ i, I, minus, bar ] };
+    key <AD09> { [ o, O, plus, asciitilde ] };
+    key <AD10> { [ p, P, at, grave ] };
+
+    // Row 2: A S D F G H J K L
+    key <AC01> { [ a, A, asterisk, ampersand ] };
+    key <AC02> { [ s, S, 4, dollar ] };
+    key <AC03> { [ d, D, 5, percent ] };
+    key <AC04> { [ f, F, 6, asciicircum ] };
+    key <AC05> { [ g, G, slash, backslash ] };
+    key <AC06> { [ h, H, colon, Left ] };
+    key <AC07> { [ j, J, semicolon, Down ] };
+    key <AC08> { [ k, K, apostrophe, Up ] };
+    key <AC09> { [ l, L, quotedbl, Right ] };
+
+    // Row 3: Z X C V B N M
+    key <AB01> { [ z, Z, 7, ampersand ] };
+    key <AB02> { [ x, X, 8, asterisk ] };
+    key <AB03> { [ c, C, 9, parenleft ] };
+    key <AB04> { [ v, V, question, less ] };
+    key <AB05> { [ b, B, exclam, greater ] };
+    key <AB06> { [ n, N, comma, braceleft ] };
+    key <AB07> { [ m, M, period, braceright ] };
+
+    // Side Volume Up/Down -> Up/Down arrows (and Shift+Vol -> scroll in i3)
+    replace key <MUTE> { [ XF86AudioMute ] };
+    replace key <VOL+> { [ Up, Up, Up, Up ] };
+    replace key <VOL-> { [ Down, Down, Down, Down ] };
+
+    modifier_map Shift   { <LFSH> };
+    modifier_map Control { <LCTL>, <RTSH>, <RCTL> };
+};

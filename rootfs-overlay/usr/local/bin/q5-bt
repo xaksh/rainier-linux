@@ -1,0 +1,16 @@
+#!/bin/bash
+case "${1:-status}" in
+  on|up)
+    rm -f /run/q5-bt-off
+    hciconfig hci0 up 2>/dev/null || /usr/local/bin/bt-up
+    echo "Bluetooth hci0: UP"
+    ;;
+  off|down)
+    touch /run/q5-bt-off
+    hciconfig hci0 down 2>/dev/null || true
+    echo "Bluetooth hci0: DOWN"
+    ;;
+  status|*)
+    hciconfig hci0 2>/dev/null | head -n 3 || echo "hci0 not present"
+    ;;
+esac

@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+import json, os, socket, subprocess, sys, time
+
+def read_str(p, default=""):
+    try:
+        return open(p).read().strip()
+    except OSError:
+        return default
+
+def get_wifi_ip():
+    try:
+        out = subprocess.check_output(["ip", "-4", "-o", "addr", "show", "wlan0"],
+                                      stderr=subprocess.DEVNULL, text=True)
+        for part in out.split():
+            if "/" in part and part[0].isdigit():
+                return part.split("/")[0]
+    except Exception:
+        pass
+    return None
+
+def is_plugged():
+    st = read_str("/sys/class/udc/ci_hdrc.0/state")
+    if st and st != "not attached":
+        return True
+    try:
+        if int(read_str("/sys/class/power_supply/max170xx_battery/current_now", "-999999")) > -15000:
+            return True
+    except ValueError:
+        pass
+    return False
+
+def get_mem_mb():
+    info = {}
+    try:
+        for line in open("/proc/meminfo"):
+            k, v = line.split(":", 1)
+            info[k] = int(v.strip().split()[0])
+        used = (info["MemTotal"] - info.get("MemAvailable", info["MemFree"])) // 1024
+        return f"{used}M"
+    except Exception:
+        return "?"
+
+def get_cpu_temp():
+    for z in sorted(os.listdir("/sys/class/thermal")):
+        t = read_str(f"/sys/class/thermal/{z}/type")
+        if t == "cpu0-thermal":
+            try:
+                return int(read_str(f"/sys/class/thermal/{z}/temp")) // 1000
+            except ValueError:
+                pass
+    return None
+
+sys.stdout.write('{"version":1}\n[\n')
+sys.stdout.flush()
+
+while True:
+    blocks = []
+
+    ip = get_wifi_ip()
+    if ip:
+        blocks.append({"full_text": f"W:{ip}", "color": "#58a6ff"})
+    else:
+        blocks.append({"full_text": "W:off", "color": "#8b949e"})
+
+    plugged = is_plugged()
+    cap_s = read_str("/sys/class/power_supply/max170xx_battery/capacity", "?")
+    try:
+        cap = int(cap_s)
+    except ValueError:
+        cap = 100
+    if plugged:
+        blocks.append({"full_text": f"AC {cap_s}%", "color": "#3fb950"})
+    else:
+        col = "#f85149" if cap <= 15 else "#d29922"
+        blocks.append({"full_text": f"BAT {cap_s}%", "color": col})
+
+    freq_khz = read_str("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq", "0")
+    try:
+        mhz = int(freq_khz) // 1000
+    except ValueError:
+        mhz = 0
+    temp = get_cpu_temp()
+    cpu_txt = f"{mhz}MHz" + (f" {temp}C" if temp is not None else "")
+    cpu_col = "#3fb950" if mhz <= 486 else "#e6edf3"
+    blocks.append({"full_text": cpu_txt, "color": cpu_col})
+
+    blocks.append({"full_text": f"M:{get_mem_mb()}", "color": "#c9d1d9"})
+    blocks.append({"full_text": time.strftime("%H:%M"), "color": "#e6edf3"})
+
+    sys.stdout.write(json.dumps(blocks) + ",\n")
+    sys.stdout.flush()
+    time.sleep(3)

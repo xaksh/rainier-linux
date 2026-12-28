@@ -1,0 +1,18 @@
+#!/bin/bash
+LOCK=/tmp/q5-ws.lock
+NOW=$(date +%s%3N)
+LAST=$(cat "$LOCK" 2>/dev/null || echo 0)
+[ $((NOW - LAST)) -lt 500 ] && exit 0
+echo "$NOW" > "$LOCK"
+
+TARGET=$(DISPLAY=:0 i3-msg -t get_workspaces | python3 -c '
+import json, sys
+ws = json.load(sys.stdin)
+cur = next((w["num"] for w in ws if w.get("focused")), 1)
+others = sorted(w["num"] for w in ws if w.get("num") != cur)
+prev = [n for n in others if n < cur]
+print(prev[-1] if prev else (others[0] if others else 1))
+')
+DISPLAY=:0 i3-msg '[workspace="__focused__"] kill' >/dev/null 2>&1 || true
+sleep 0.15
+DISPLAY=:0 i3-msg "workspace number $TARGET" >/dev/null 2>&1 || true

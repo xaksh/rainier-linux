@@ -29,6 +29,77 @@ This project stands on the shoulders of giants. **Rainier-Linux would not exist 
 
 ---
 
+## Install It on Your Q5
+
+Download the three files from the [latest release](https://github.com/xaksh/rainier-linux/releases/latest): `…-sdcard.zip` (the system), `…-start-linux-app.zip` (the BB10 app) and `SHA256SUMS.txt`. The `kernel` and `sources` zips are only for updates and for people who build it themselves.
+
+Linux runs from the microSD card and from RAM. BB10 stays installed, and every restart of the phone brings you back to it.
+
+### What you need
+
+- A BlackBerry Q5 **SQR100-3** (Settings → About → Hardware). This is the only model it was tried on. The app stops on the others.
+- BB10 **10.3.3.3216**, rooted with **AutoRoot v4**. The app stops on any other version.
+- A microSD card of 4 GB or more. **Flashing erases it.**
+- A computer with Windows 10/11, macOS or Linux, and a USB cable.
+
+### 1. Back up, then root the phone
+
+> [!WARNING]
+> Rooting **erases the phone** and installs BB10 again. If the flash fails, the phone may not start any more. Use a phone you can afford to lose, and charge it well first.
+
+1. Copy everything you want to keep to a computer, also from the microSD card.
+2. Make an SSH key of your own, of the old RSA kind that BB10 understands: `ssh-keygen -t rsa -b 3072 -f q5_key`
+3. Follow the instructions of AutoRoot (bb10.root.sx). bb2droid describes [the same steps on a BlackBerry Classic](https://github.com/meowingwhitey/bb2droid/blob/main/docs/install.md); the files for the Q5 are different ones, so do not use the Classic's.
+4. **Before you build the image, replace `authorized_keys2` in AutoRoot's archive with your own `q5_key.pub`, and its SSH host keys with new ones.** Otherwise the key of AutoRoot's author opens your phone.
+
+This project did not make AutoRoot and cannot help if it goes wrong.
+
+### 2. Write the card
+
+1. Write `…-sdcard.zip` to the card with [balenaEtcher](https://etcher.balena.io/) or Rufus. No need to unzip it. Check twice that you chose the card.
+2. Take the card out and put it in again. A drive **Q5LINUX** appears. If Windows offers to format a second drive, say no: that is the Linux part.
+3. Optional, in its folder `linux`:
+   - `wifi.txt` with the name of your Wi-Fi on line 1 and the password on line 2
+   - `authorized_keys` with your SSH public key (any kind, for example `id_ed25519.pub`)
+
+   Linux reads both once at the next start and deletes them from the card.
+4. Put the card into the phone.
+
+### 3. Install the app
+
+1. Start BB10, unlock the phone, leave the screen on and connect the USB cable.
+2. Unzip `…-start-linux-app.zip` and run, with your key from step 1:
+   - Windows: `install-app.bat C:\path\to\q5_key`
+   - macOS or Linux: `sh install-app.sh /path/to/q5_key`
+3. If the phone does not answer, open BlackBerry World once and try again: after some restarts that is what wakes AutoRoot's SSH.
+4. When you replace an older version of the app, restart the phone afterwards.
+
+### 4. Start Linux
+
+1. Open **Start Linux** and tap **Check only**. It tests everything and changes nothing in the phone. It also copies your phone's own Wi-Fi, Bluetooth and camera files to the card, because we may not pass those on.
+2. Tap **Start Linux**. The app may wait a few minutes for the right moment; leave it in front. Then the screen goes dark for a moment and the penguin appears.
+3. The first start takes longer: the system grows to the size of your card and makes its own keys.
+4. No Wi-Fi yet? Open a terminal and run `q5-wifi`. `q5-help` lists the keys and commands.
+
+**From your computer:** give the new USB network adapter the address `172.16.42.2`, mask `255.255.255.0`, then `ssh root@172.16.42.1`. This needs your key in `authorized_keys`; no password is accepted.
+
+### Back to BB10
+
+Hold the **Power** button for 3 seconds. If Linux hangs, keep holding it until the phone restarts. To get rid of Linux, erase the card and delete the app (hold its icon, then the bin).
+
+### Good to know
+
+- **It is not a phone while Linux runs.** No calls, no texts, no mobile data, **no emergency calls**.
+- Whoever holds the phone is root: there is no lock screen and no password.
+- Not working yet: headphone jack, earpiece, Bluetooth sound, GPS, NFC. Wi-Fi is slow (about 2.3 MB/s). The [table below](#what-works-live-today) has the rest.
+- Do not share an image of a card you have used. It has your keys, your Wi-Fi and BlackBerry's files.
+- If the app stops, it says why, and `linux/last-start.log` on the card has the details. Nothing has happened to the phone then.
+- An update of the kernel needs the bundle **and** its modules, see the readme in `…-kernel.zip`.
+
+There is no warranty. You do this at your own risk.
+
+---
+
 ## What Works Live Today
 
 Verified on a real **BlackBerry Q5 `SQR100-3` (`MSM8960_V3.2.1.1_F_R094_Rev:14`)** running BB10 `10.3.3.3216` (radio `10.3.3.3217`):
@@ -36,7 +107,7 @@ Verified on a real **BlackBerry Q5 `SQR100-3` (`MSM8960_V3.2.1.1_F_R094_Rev:14`)
 | Subsystem | Status | Notes |
 | --- | :---: | --- |
 | **RAM-Only Handoff** | ✅ Verified | Boots straight from BB10 into Linux 7.3.8 in ~7 s; rebooting returns cleanly to stock BB10 |
-| **Start Without a Computer** | ✅ Verified | The BB10 app **Start Linux** starts the kernel from the microSD card. The card now holds kernel #34, which has not been started from BB10 yet ([`docs/BB10-APP.md`](docs/BB10-APP.md)) |
+| **Start Without a Computer** | ✅ Verified | The BB10 app **Start Linux** starts the kernel from the microSD card. Last checked with the release kernel #35 (v0.1) on 2026-12-28 ([`docs/BB10-APP.md`](docs/BB10-APP.md)) |
 | **Restart Into a New Kernel** | ✅ Verified | `kexec` straight from Linux, about 15 to 20 s, without BB10 ([`docs/KEXEC.md`](docs/KEXEC.md)) |
 | **Dual-Core SMP (`CPU0` + `CPU1`)** | ✅ Verified | `nproc = 2` via `qcom,rainier-park-smp` (`rainier_smp.c` + `rainier_headsmp.S`) |
 | **Unlimited Uptime** | ✅ Verified | PM8922 TFT WDT disabled + TrustZone WDT petted every 240 s (`2h 18m+` soak verified) |
@@ -122,6 +193,7 @@ Bringing mainline Linux 7.3.8 up on a locked-bootloader BB10 handset without tou
 
 ## Documentation & Guides
 
+- **[`docs/THIRD-PARTY.md`](docs/THIRD-PARTY.md)** — What a release contains, the licences, and where the sources are.
 - **[`docs/BUILD.md`](docs/BUILD.md)** — How to build the mainline Linux 7.3.8 kernel, DTB, `rainier-boot.bundle`, and Debian 13 `trixie` microSD rootfs (Ubuntu / WSL).
 - **[`docs/STAGING.md`](docs/STAGING.md)** — Step-by-step BB10 staging, `pathtrust`, `pmem-object`, `tzwdt-state`, and live handoff launch sequence, plus `ramoops` crash forensics.
 - **[`docs/HOST-COMMANDS.md`](docs/HOST-COMMANDS.md)** — Exact working host-side commands (cmd.exe + WSL): build/pack, staging + pathtrust, handoff fire, verification, ramoops dump/decode.
@@ -150,7 +222,7 @@ rainier-linux/
 ├── mesa/                      Patches for the Adreno 225 (freedreno)
 ├── rootfs-overlay/            Commands and settings installed on the phone
 ├── bb10-app/                  BB10 app "Start Linux"
-├── scripts/                   Kernel build, Debian rootfs builder, BB10 tool build & bundle packer
+├── scripts/                   Kernel build, release build & check, BB10 tool build & bundle packer
 ├── docs/                      Build/staging guides, bring-up story, hardware manifest, memory map & roadmap
 │   └── assets/                Hero image & live 720×720 Q5 screenshots
 ├── tools/                     Camera app, GPU tests, host USB probe & offline firmware inventory
@@ -162,4 +234,4 @@ rainier-linux/
 
 ## License
 
-Project scripts, documentation, and original glue code are licensed under the **MIT License** ([`LICENSE`](LICENSE)). Linux kernel drivers and patches follow **GPL-2.0-only** (`SPDX-License-Identifier: GPL-2.0-only`), and upstream `bb2droid` components retain their respective licenses.
+Project scripts, documentation, and original glue code are licensed under the **MIT License** ([`LICENSE`](LICENSE)). Linux kernel drivers and patches follow **GPL-2.0-only** (`SPDX-License-Identifier: GPL-2.0-only`), and upstream `bb2droid` components retain their respective licenses. A release contains more software than this repository: [`docs/THIRD-PARTY.md`](docs/THIRD-PARTY.md).

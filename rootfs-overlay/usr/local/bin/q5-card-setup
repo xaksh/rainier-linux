@@ -1,0 +1,80 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Runs early at every start (/etc/profile.d/rainier-boot.sh). Takes over what the
+# owner or the Start Linux app put into the folder linux/ on the card's first
+# (FAT) partition, and makes this installation the phone's own:
+#   bb10-*           Wi-Fi, Bluetooth and camera files the app copied from this
+#                    phone's BB10. They may not be passed on, so no image has them.
+#   wifi.txt         network name on line 1, password on line 2; deleted once read
+#   authorized_keys  SSH public keys that may log in as root; deleted once read
+# and on the first start: a machine id, and the system partition grown to the card.
+DISK=${Q5_DISK:-/dev/mmcblk0}; P=${DISK}p
+M=/run/q5-card
+say() { echo "q5-card-setup: $*"; }
+
+if [ ! -s /etc/machine-id ]; then
+	tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
+	say "new machine id"
+fi
+
+if [ ! -e /etc/rainier/grown ]; then
+	mkdir -p /etc/rainier
+	if echo ', +' | sfdisk -q --no-reread --no-tell-kernel -N 2 "$DISK" &&
+	   partx -u --nr 2 "$DISK" && resize2fs "${P}2"; then
+		touch /etc/rainier/grown
+		say "system partition: $(df -h / | awk 'END { print $2 }')"
+	else
+		say "could not grow the system partition, trying again at the next start"
+	fi
+fi
+
+mkdir -p $M
+mount -t vfat -o ro "${P}1" $M || { say "no first partition"; exit 0; }
+L=$M/linux
+F=/lib/firmware
+
+take() { # <file on the card> <place> [mode]
+	[ -s "$L/$1" ] || return 1
+	cmp -s "$L/$1" "$2" && return 1
+	mkdir -p "$(dirname "$2")"
+	cp "$L/$1" "$2.new" && chmod "${3:-644}" "$2.new" && mv "$2.new" "$2" && say "took $1"
+}
+take bb10-wifi.bin $F/brcm/brcmfmac4334-sdio.bin
+take bb10-wifi.txt $F/brcm/brcmfmac4334-sdio.txt
+if take bb10-bluetooth.hcd $F/brcm/BCM4334B0.hcd; then
+	ln -sf BCM4334B0.hcd $F/brcm/BCM4334.hcd
+	ln -sf BCM4334B0.hcd $F/brcm/BCM43341B0.hcd
+fi
+if [ -s $L/bb10-camera.so ] && [ ! -s $F/rainier-vb6955.bin ]; then
+	extract-vb6955-patch $L/bb10-camera.so $F/rainier-vb6955.new > /dev/null &&
+		mv $F/rainier-vb6955.new $F/rainier-vb6955.bin && say "rear camera patch made"
+fi
+
+used=
+if [ -s $L/authorized_keys ]; then
+	mkdir -p -m 700 /root/.ssh
+	tr -d '\r' < $L/authorized_keys | grep -E '^(ssh-|ecdsa-|sk-)' > /run/keys.new
+	if [ -s /run/keys.new ]; then
+		touch /root/.ssh/authorized_keys
+		grep -vxFf /root/.ssh/authorized_keys /run/keys.new >> /root/.ssh/authorized_keys
+		chmod 600 /root/.ssh/authorized_keys
+		say "SSH keys: $(wc -l < /root/.ssh/authorized_keys)"
+		used="$used authorized_keys"
+	else
+		say "authorized_keys holds no public key"
+	fi
+	rm -f /run/keys.new
+fi
+if [ -s $L/wifi.txt ]; then
+	# a byte order mark from Notepad is not part of the name
+	sed '1s/^\xef\xbb\xbf//; s/\r$//' $L/wifi.txt > /run/wifi.new
+	if q5-wifi --file /run/wifi.new; then used="$used wifi.txt"; fi
+	rm -f /run/wifi.new
+fi
+umount $M
+if [ -n "$used" ]; then
+	sync
+	mount -t vfat "${P}1" $M && { for f in $used; do rm -f "$L/$f"; done; umount $M; }
+	sync
+fi
+exit 0

@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Read all 4 BlackBerry Q5 GSBI12 sensors live (L3GD20 gyro, AMI306 mag, LIS3DSH accel, 0x38 ALS)."""
+import fcntl, glob, os, struct
+
+I2C_SLAVE = 0x0703
+
+def find_gsbi12():
+    for b in sorted(glob.glob("/sys/bus/i2c/devices/i2c-*")):
+        try:
+            if "124a0000.i2c" in os.path.realpath(b + "/device"):
+                return "/dev/" + os.path.basename(b)
+        except OSError:
+            pass
+    return "/dev/i2c-0"
+
+def read_iio(name):
+    for d in sorted(glob.glob("/sys/bus/iio/devices/iio:device*")):
+        try:
+            if open(d + "/name").read().strip() == name:
+                out = {}
+                for f in sorted(glob.glob(d + "/in_*_raw")):
+                    out[os.path.basename(f)] = int(open(f).read().strip())
+                return out
+        except OSError:
+            pass
+    return None
+
+def read_lis3dsh(bus):
+    fd = os.open(bus, os.O_RDWR)
+    try:
+        fcntl.ioctl(fd, I2C_SLAVE, 0x1d)
+        # Enable 100 Hz XYZ if powered down (CTRL_REG4 = 0x20)
+        os.write(fd, bytes([0x20]))
+        ctrl4 = os.read(fd, 1)[0]
+        if (ctrl4 & 0xf0) == 0:
+            os.write(fd, bytes([0x20, 0x67]))
+        # Read OUT_X_L..OUT_Z_H (0x28..0x2d)
+        vals = []
+        for reg in range(0x28, 0x2e):
+            os.write(fd, bytes([reg]))
+            vals.append(os.read(fd, 1)[0])
+        x, y, z = struct.unpack("<hhh", bytes(vals))
+        # +/-2g full scale: ~0.06 mg/LSB -> g = raw * 0.000061
+        return x, y, z
+    finally:
+        os.close(fd)
+
+def read_als(bus):
+    fd = os.open(bus, os.O_RDWR)
+    try:
+        fcntl.ioctl(fd, I2C_SLAVE, 0x38)
+        os.write(fd, bytes([0x00]))
+        return os.read(fd, 1)[0]
+    finally:
+        os.close(fd)
+
+bus = find_gsbi12()
+gyro = read_iio("l3gd20")
+mag = read_iio("ami306")
+ax, ay, az = read_lis3dsh(bus)
+als = read_als(bus)
+
+print("=== BlackBerry Q5 Sensors (GSBI12) ===")
+if gyro:
+    print(f"Gyro  (L3GD20  0x6a): X={gyro.get('in_anglvel_x_raw')}  Y={gyro.get('in_anglvel_y_raw')}  Z={gyro.get('in_anglvel_z_raw')}")
+if mag:
+    print(f"Mag   (AMI306  0x0e): X={mag.get('in_magn_x_raw')}  Y={mag.get('in_magn_y_raw')}  Z={mag.get('in_magn_z_raw')}")
+print(f"Accel (LIS3DSH 0x1d): X={ax/16384.0:+.3f}g  Y={ay/16384.0:+.3f}g  Z={az/16384.0:+.3f}g  (raw {ax},{ay},{az})")
+print(f"ALS   (0x38)        : raw={als}")

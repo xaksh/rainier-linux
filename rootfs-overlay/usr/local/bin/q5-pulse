@@ -1,0 +1,64 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# The sound server of the Q5: PulseAudio for the whole phone, as the user pulse.
+#   q5-pulse start     starts it, or does nothing if it already answers
+#   q5-pulse stop
+#   q5-pulse status
+# Without it, play and radio use the speaker directly, one at a time (/etc/asound.conf).
+conf=/etc/q5-pulse.pa
+sock=/run/pulse/native
+log=/run/q5-pulse.log
+
+# It counts only with the speaker: if another program holds that, the server can come up without it.
+answers() { [ -S $sock ] && timeout 3 pactl -s unix:$sock list short sinks 2>/dev/null | grep -qw speaker; }
+pids() { pgrep -u pulse -x pulseaudio; }
+need_root() { [ "$(id -u)" = 0 ] || { echo "start this as root" >&2; exit 1; }; }
+# One start or stop at a time; not for ever, if one of them hangs.
+lock() { exec 9>/run/q5-pulse.lock; flock -w 15 9 || { echo "another q5-pulse is busy" >&2; exit 1; }; }
+
+halt() {
+	pids >/dev/null && pkill -TERM -u pulse -x pulseaudio
+	for i in 1 2 3 4 5 6 7 8 9 10; do pids >/dev/null || break; sleep 0.2; done
+	pids >/dev/null && pkill -KILL -u pulse -x pulseaudio
+	rm -f $sock /run/pulse/pid
+}
+
+case "$1" in
+start)
+	need_root
+	answers && exit 0
+	[ -r $conf ] && command -v pulseaudio >/dev/null || { echo "no sound server installed" >&2; exit 1; }
+	lock
+	answers && exit 0
+	halt
+	# There is no udev to do this. The microphone (pcmC0D0c) stays with root.
+	for d in controlC0 pcmC0D0p timer; do
+		[ ! -c /dev/snd/$d ] || { chgrp audio /dev/snd/$d && chmod 660 /dev/snd/$d; }
+	done
+	: >$log; chown pulse $log
+	pulseaudio --system -n -F $conf --daemonize=yes --use-pid-file=yes --exit-idle-time=-1 \
+		--disallow-exit=yes --disallow-module-loading=yes --realtime=no --high-priority=no \
+		--log-target=file:$log >/dev/null 2>&1 9>&-
+	for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+		answers && exit 0
+		sleep 0.2
+	done
+	echo "the sound server does not answer, see $log" >&2
+	halt
+	exit 1
+	;;
+stop)
+	need_root; lock; halt
+	;;
+status)
+	if answers; then
+		echo "running, pid $(pids | tr '\n' ' ')"
+		timeout 3 pactl -s unix:$sock list short sink-inputs
+	else
+		echo "not running"; exit 1
+	fi
+	;;
+*)
+	echo "q5-pulse start|stop|status" >&2; exit 2
+	;;
+esac

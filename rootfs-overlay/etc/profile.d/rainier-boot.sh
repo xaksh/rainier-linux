@@ -24,7 +24,8 @@ if [ "$(tty 2>/dev/null)" = "/dev/tty1" ] && [ ! -f /run/q5-booted ]; then
     echo 1 > /sys/module/rainier_fb/parameters/panel_off 2>/dev/null
     /usr/local/bin/bt-up >/run/bt-up.log 2>&1 &
     # the speaker and microphone paths and levels (play, rec, vol)
-    /usr/local/bin/q5-sound init >/run/q5-sound.log 2>&1 &
+    # and then the sound server; in the background, so a fault holds nothing up
+    { /usr/local/bin/q5-sound init; /usr/local/bin/q5-pulse start; } >/run/q5-sound.log 2>&1 </dev/null &
     /usr/local/bin/q5-splash
     exec /usr/local/bin/start-desktop >/run/startx.log 2>&1
 fi

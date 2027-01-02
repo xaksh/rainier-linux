@@ -134,11 +134,18 @@ def open_pcm(stream, channels, rate):
     pcm = ctypes.c_void_p()
     device = os.environ.get("Q5_SOUND_DEVICE", "default").encode()
     rc = alsa.snd_pcm_open(ctypes.byref(pcm), device, stream, 0)
+    if rc < 0 and rc != -16 and stream == PLAYBACK and device == b"default":
+        # ALSA's own fallback needs the PulseAudio plug-in; without the package
+        # (libasound2-plugins) "default" does not open at all.
+        rc = alsa.snd_pcm_open(ctypes.byref(pcm), b"q5speaker", stream, 0)
     if rc == -16:
         sys.exit("another program is using the sound")
     check(rc, "sound")
+    # The sound server holds 0.34 s itself.  Asked for less, its ALSA plug-in now
+    # and then failed at the start and skipped through the music (200 ms: 2 of 8).
+    latency = 700000 if stream == PLAYBACK else 200000
     check(alsa.snd_pcm_set_params(pcm, S16_LE, INTERLEAVED, channels, rate, 1,
-                                  200000), "sound format")
+                                  latency), "sound format")
     return pcm
 
 

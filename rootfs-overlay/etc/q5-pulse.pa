@@ -1,0 +1,11 @@
+# The one sound server of the Q5 (q5-pulse starts it, as the user pulse).
+# The speaker takes one stream; this mixes what all programs play.
+# No network and no microphone: rec opens the microphone directly (q5mic).
+# Loud and quiet is the codec's business (vol), not this server's.
+.fail
+load-module module-alsa-sink device=hw:0,0 sink_name=speaker format=s16le rate=48000 channels=1 tsched=0 fragments=4 fragment_size=8192
+load-module module-null-source source_name=nomic
+load-module module-native-protocol-unix auth-group=pulse-access auth-group-enable=1 auth-cookie-enabled=0
+load-module module-suspend-on-idle timeout=5
+set-default-sink speaker
+set-default-source nomic
